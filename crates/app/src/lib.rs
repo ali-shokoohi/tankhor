@@ -12,3 +12,4 @@ pub mod provision_admin;
 pub mod seed_foundation;
 pub mod serve;
 pub mod transport_policy;
+pub mod worker;

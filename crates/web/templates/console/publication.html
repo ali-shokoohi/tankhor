@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" dir="{{ dir }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ title }}</title><link rel="stylesheet" href="/static/console.css"></head>
+<body class="console-shell"><main class="console-main" id="main-content">
+<h1>{{ title }}</h1>
+<dl data-publication-state="{{ state }}" data-publication-id="{{ publication_id }}">
+  <dt>Publication</dt><dd>{{ publication_id }}</dd>
+  <dt>Scheduler</dt><dd data-scheduling-admin-id="{{ scheduler }}">{{ scheduler }}</dd>
+  <dt>Approver</dt><dd data-approver-id="{{ approver }}">{{ approver }}</dd>
+  <dt>Executed by</dt><dd data-executor="system_worker">{{ executor }}</dd>
+  <dt>Scheduled</dt><dd data-scheduled-at="{{ scheduled_at }}">{{ scheduled_at }}</dd>
+  <dt>Actual</dt><dd data-executed-at="{{ executed_at }}">{{ executed_at }}</dd>
+  <dt>Change</dt><dd data-change-id="{{ change_id }}">{{ change_id }}</dd>
+  <dt>Approval</dt><dd data-approval-id="{{ approval_id }}">{{ approval_id }}</dd>
+  <dt>Revision</dt><dd data-revision-id="{{ revision_id }}">{{ revision_id }}</dd>
+</dl>
+{% if reason != "" %}<p role="alert" data-cancellation-reason="{{ reason }}">{{ reason_label }}</p>{% endif %}
+{% if state == "cancelled" %}<p data-reschedule-original-publication-id="{{ publication_id }}">{{ reschedule_label }}</p><input type="hidden" name="reschedules_publication_id" value="{{ reschedules_publication_id }}">{% endif %}
+</main><script src="/static/htmx.min.js" defer></script></body></html>

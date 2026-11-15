@@ -25,4 +25,5 @@ pub mod scheduled_time;
 pub mod security_policy;
 
 pub mod audit;
+pub mod publication;
 pub mod secrets;

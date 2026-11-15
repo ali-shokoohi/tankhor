@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE publication_requests SET state = 'blocked', blocked_reason = $1 WHERE id = $2 AND state = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0f77b5dce88dc142cdfa3f9231276a2a70ef3046a56b49d489062b71d8732e49"
+}

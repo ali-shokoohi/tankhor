@@ -27,6 +27,7 @@ pub struct ConsoleServices {
     pub settings: Arc<dyn SettingsRepository>,
     pub flags: Arc<dyn FlagRepository>,
     pub changes: Arc<dyn ChangeRepository>,
+    pub publications: Arc<dyn crate::ports::publication_repository::PublicationRepository>,
     pub authenticator: Arc<dyn AdminAuthenticator>,
     pub primary_sms: Arc<dyn SmsSender>,
     pub secondary_sms: Arc<dyn SmsSender>,

@@ -43,11 +43,13 @@ impl AuditRepository for PostgresAuditRepository {
                  occurred_at, reason_code, before_eligibility, after_eligibility,
                  before_eligible, after_eligible, factor, approver_id, executed_by,
                  scheduled_at, executed_at, revision_id, baseline_version_id,
+                 preview_id, approval_id, historical_version_id,
                  revision_digest, before_value, after_value, draft_scheduled_at,
                  draft_scheduled_zone
              ) VALUES (
                  $1, $2, 'admin', $3, $4, $5, $6, $7, $8, $9, $10,
-                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
+                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
+                 $25, $26, $27
              ) ON CONFLICT DO NOTHING",
         )
         .bind(entry.id().as_uuid())
@@ -69,6 +71,9 @@ impl AuditRepository for PostgresAuditRepository {
         .bind(values.executed_at)
         .bind(values.revision_id)
         .bind(values.baseline_version_id)
+        .bind(values.preview_id)
+        .bind(values.approval_id)
+        .bind(values.historical_version_id)
         .bind(values.revision_digest)
         .bind(values.before_value)
         .bind(values.after_value)
@@ -86,6 +91,7 @@ impl AuditRepository for PostgresAuditRepository {
                     occurred_at, reason_code, before_eligibility, after_eligibility,
                     before_eligible, after_eligible, factor, approver_id, executed_by,
                     scheduled_at, executed_at, revision_id, baseline_version_id,
+                    preview_id, approval_id, historical_version_id,
                     revision_digest, before_value, after_value, draft_scheduled_at,
                  draft_scheduled_zone
              FROM audit_log WHERE id = $1 OR event_key = $2",
@@ -123,6 +129,7 @@ impl AuditRepository for PostgresAuditRepository {
                     occurred_at, reason_code, before_eligibility, after_eligibility,
                     before_eligible, after_eligible, factor, approver_id, executed_by,
                     scheduled_at, executed_at, revision_id, baseline_version_id,
+                    preview_id, approval_id, historical_version_id,
                     revision_digest, before_value, after_value, draft_scheduled_at,
                  draft_scheduled_zone
              FROM audit_log
@@ -186,6 +193,9 @@ struct InsertValues {
     executed_at: Option<OffsetDateTime>,
     revision_id: Option<Uuid>,
     baseline_version_id: Option<Uuid>,
+    preview_id: Option<Uuid>,
+    approval_id: Option<Uuid>,
+    historical_version_id: Option<Uuid>,
     revision_digest: Option<Vec<u8>>,
     before_value: Option<String>,
     after_value: Option<String>,
@@ -213,6 +223,9 @@ impl From<&AuditEntry> for InsertValues {
             executed_at: None,
             revision_id: None,
             baseline_version_id: None,
+            preview_id: None,
+            approval_id: None,
+            historical_version_id: None,
             revision_digest: None,
             before_value: None,
             after_value: None,
@@ -262,6 +275,21 @@ impl From<&AuditEntry> for InsertValues {
                 values.baseline_version_id = Some(metadata.baseline_version().as_uuid());
                 values.revision_digest = Some(metadata.digest().as_bytes().to_vec());
             }
+            AuditMetadata::Approval(metadata) => {
+                values.revision_id = Some(metadata.revision_id().as_uuid());
+                values.baseline_version_id = Some(metadata.baseline_version().as_uuid());
+                values.preview_id = Some(metadata.preview_id().as_uuid());
+            }
+            AuditMetadata::Schedule(metadata) => {
+                values.revision_id = Some(metadata.revision_id().as_uuid());
+                values.approval_id = Some(metadata.approval_id().as_uuid());
+                values.scheduled_at = Some(metadata.scheduled_at().utc());
+            }
+            AuditMetadata::Rollback(metadata) => {
+                values.revision_id = Some(metadata.new_revision_id().as_uuid());
+                values.baseline_version_id = Some(metadata.baseline_version().as_uuid());
+                values.historical_version_id = Some(metadata.historical_version_id().as_uuid());
+            }
         }
         values
     }
@@ -289,6 +317,9 @@ struct AuditRow {
     executed_at: Option<OffsetDateTime>,
     revision_id: Option<Uuid>,
     baseline_version_id: Option<Uuid>,
+    preview_id: Option<Uuid>,
+    approval_id: Option<Uuid>,
+    historical_version_id: Option<Uuid>,
     revision_digest: Option<Vec<u8>>,
     before_value: Option<String>,
     after_value: Option<String>,
@@ -297,6 +328,7 @@ struct AuditRow {
 }
 
 impl AuditRow {
+    #[allow(clippy::too_many_lines)]
     fn into_entry(self) -> Result<AuditEntry, DomainError> {
         if self.actor_type != "admin" {
             return Err(unavailable());
@@ -374,6 +406,32 @@ impl AuditRow {
                     RevisionDigest::from_bytes(digest),
                 ))
             }
+            AuditAction::Approved => {
+                AuditMetadata::Approval(admin::domain::audit::ApprovalMetadata::new(
+                    revision_id(self.revision_id.ok_or_else(unavailable)?)?,
+                    version_id(self.baseline_version_id.ok_or_else(unavailable)?)?,
+                    kernel::ids::PreviewId::try_new(self.preview_id.ok_or_else(unavailable)?)
+                        .map_err(|_| unavailable())?,
+                ))
+            }
+            AuditAction::Scheduled => {
+                AuditMetadata::Schedule(admin::domain::audit::ScheduleMetadata::new(
+                    revision_id(self.revision_id.ok_or_else(unavailable)?)?,
+                    kernel::ids::ApprovalId::try_new(self.approval_id.ok_or_else(unavailable)?)
+                        .map_err(|_| unavailable())?,
+                    admin::domain::scheduled_time::ScheduledTime::authorized_execution(
+                        self.scheduled_at.ok_or_else(unavailable)?,
+                        "Asia/Tehran".to_owned(),
+                    ),
+                ))
+            }
+            AuditAction::RollbackCreated => {
+                AuditMetadata::Rollback(admin::domain::audit::RollbackMetadata::new(
+                    version_id(self.historical_version_id.ok_or_else(unavailable)?)?,
+                    revision_id(self.revision_id.ok_or_else(unavailable)?)?,
+                    version_id(self.baseline_version_id.ok_or_else(unavailable)?)?,
+                ))
+            }
         };
         AuditEntry::try_from(AuditInput {
             id: audit_id(self.id)?,
@@ -406,6 +464,9 @@ const fn action_name(action: AuditAction) -> &'static str {
         AuditAction::Recovered => "recovered",
         AuditAction::Published => "published",
         AuditAction::ScheduledCancelled => "scheduled_cancelled",
+        AuditAction::Scheduled => "scheduled",
+        AuditAction::Approved => "approved",
+        AuditAction::RollbackCreated => "rollback_created",
         AuditAction::FoundationSeeded => "foundation_seeded",
         AuditAction::DraftSaved => "draft_saved",
         AuditAction::Previewed => "previewed",
@@ -424,6 +485,9 @@ fn parse_action(value: &str) -> Result<AuditAction, DomainError> {
         "foundation_seeded" => Ok(AuditAction::FoundationSeeded),
         "draft_saved" => Ok(AuditAction::DraftSaved),
         "previewed" => Ok(AuditAction::Previewed),
+        "scheduled" => Ok(AuditAction::Scheduled),
+        "approved" => Ok(AuditAction::Approved),
+        "rollback_created" => Ok(AuditAction::RollbackCreated),
         _ => Err(unavailable()),
     }
 }

@@ -67,6 +67,11 @@ impl Fixture {
             settings: Arc::new(FakeSettingsRepository::new(store.clone())),
             flags: Arc::new(FakeFlagRepository::new(store.clone())),
             changes: Arc::new(FakeChangeRepository::new(store.clone())),
+            publications: Arc::new(
+                testkit::fakes::publication_repository::FakePublicationRepository::new(
+                    store.clone(),
+                ),
+            ),
             authenticator: authenticator.clone(),
             primary_sms: sms.clone(),
             secondary_sms: sms,

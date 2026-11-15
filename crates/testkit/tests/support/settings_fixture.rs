@@ -25,9 +25,11 @@ pub fn now() -> OffsetDateTime {
 pub fn admin() -> AdminState {
     AdminState::new(id::<AdminId>(1), Eligibility::Active, SecurityEpoch::new(0))
 }
+#[allow(dead_code)]
 pub fn digest() -> BindingDigest {
     BindingDigest::new([23; 32])
 }
+#[allow(dead_code)]
 pub fn session() -> SessionState {
     SessionState::try_from(SessionInput {
         id: id(2),

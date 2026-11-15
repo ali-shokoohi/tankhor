@@ -6,7 +6,7 @@ use admin::domain::audit::{
 };
 use admin::ports::audit_repository::{AuditCursor, AuditFilter, AuditQuery, AuditRepository};
 use kernel::error::{DomainError, ErrorCategory};
-use kernel::ids::{AdminId, AuditId, ChangeId, PublicationId, RevisionId, VersionId};
+use kernel::ids::{AdminId, ApprovalId, AuditId, ChangeId, PublicationId, RevisionId, VersionId};
 use kernel::ports::unit_of_work::{TransactionMode, TxHandle, UnitOfWork};
 use std::str::FromStr;
 use time::{Duration, OffsetDateTime};
@@ -36,6 +36,7 @@ fn admin(number: u16) -> AdminId {
     AdminId::from_str(&format!("019a53a0-0000-7000-8000-{number:012x}")).unwrap()
 }
 
+#[allow(clippy::too_many_lines)]
 fn entry(number: u16, actor: u16, seconds: i64, action: AuditAction) -> AuditEntry {
     let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(seconds);
     let (subject, reason, metadata) = match action {
@@ -109,6 +110,36 @@ fn entry(number: u16, actor: u16, seconds: i64, action: AuditAction) -> AuditEnt
                 ReasonCode::AdminRevoked
             },
             AuditMetadata::scheduled(admin(actor), admin(3), at - Duration::SECOND, at),
+        ),
+        AuditAction::Approved => (
+            Subject::Change(ChangeId::from_str("019a53a0-0000-7000-8000-000000000097").unwrap()),
+            ReasonCode::ChangeApproval,
+            AuditMetadata::Approval(admin::domain::audit::ApprovalMetadata::new(
+                RevisionId::from_str("019a53a0-0000-7000-8000-000000000095").unwrap(),
+                VersionId::from_str("019a53a0-0000-7000-8000-000000000096").unwrap(),
+                kernel::ids::PreviewId::from_str("019a53a0-0000-7000-8000-000000000094").unwrap(),
+            )),
+        ),
+        AuditAction::Scheduled => (
+            Subject::Change(ChangeId::from_str("019a53a0-0000-7000-8000-000000000097").unwrap()),
+            ReasonCode::ChangeScheduled,
+            AuditMetadata::Schedule(admin::domain::audit::ScheduleMetadata::new(
+                RevisionId::from_str("019a53a0-0000-7000-8000-000000000095").unwrap(),
+                ApprovalId::from_str("019a53a0-0000-7000-8000-000000000093").unwrap(),
+                admin::domain::scheduled_time::ScheduledTime::authorized_execution(
+                    at + Duration::HOUR,
+                    "Asia/Tehran".to_owned(),
+                ),
+            )),
+        ),
+        AuditAction::RollbackCreated => (
+            Subject::Change(ChangeId::from_str("019a53a0-0000-7000-8000-000000000097").unwrap()),
+            ReasonCode::RollbackCreated,
+            AuditMetadata::Rollback(admin::domain::audit::RollbackMetadata::new(
+                VersionId::from_str("019a53a0-0000-7000-8000-000000000096").unwrap(),
+                RevisionId::from_str("019a53a0-0000-7000-8000-000000000095").unwrap(),
+                VersionId::from_str("019a53a0-0000-7000-8000-000000000093").unwrap(),
+            )),
         ),
     };
     AuditEntry::try_from(AuditInput {

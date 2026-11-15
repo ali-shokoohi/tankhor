@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE publication_requests SET state = 'cancelled', cancelled_reason = $1, cancelled_at = $2, blocked_reason = NULL WHERE id = $3 AND state = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "36bf72c258043039612e385320d52b42735d8f2356c6ca28ff8a146ad1ed6c5c"
+}

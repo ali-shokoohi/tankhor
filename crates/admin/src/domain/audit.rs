@@ -3,7 +3,9 @@
 
 use kernel::{
     error::{DomainError, ErrorCode},
-    ids::{AdminId, AuditId, ChangeId, PublicationId, RevisionId, VersionId},
+    ids::{
+        AdminId, ApprovalId, AuditId, ChangeId, PreviewId, PublicationId, RevisionId, VersionId,
+    },
 };
 use std::str::FromStr;
 use time::OffsetDateTime;
@@ -24,6 +26,9 @@ pub enum AuditAction {
     Recovered,
     Published,
     ScheduledCancelled,
+    Scheduled,
+    Approved,
+    RollbackCreated,
     FoundationSeeded,
     DraftSaved,
     Previewed,
@@ -61,6 +66,9 @@ pub enum ReasonCode {
     FoundationSeed,
     DraftChange,
     PreviewAssessment,
+    ChangeApproval,
+    ChangeScheduled,
+    RollbackCreated,
 }
 
 impl ReasonCode {
@@ -75,6 +83,9 @@ impl ReasonCode {
             Self::FoundationSeed => "foundation_seed",
             Self::DraftChange => "draft_change",
             Self::PreviewAssessment => "preview_assessment",
+            Self::ChangeApproval => "change_approval",
+            Self::ChangeScheduled => "change_scheduled",
+            Self::RollbackCreated => "rollback_created",
         }
     }
 
@@ -90,6 +101,9 @@ impl ReasonCode {
             Self::FoundationSeed => "console-reason-foundation-seed",
             Self::DraftChange => "console-reason-draft-change",
             Self::PreviewAssessment => "console-reason-preview-assessment",
+            Self::ChangeApproval => "console-reason-change-approval",
+            Self::ChangeScheduled => "console-reason-change-scheduled",
+            Self::RollbackCreated => "console-reason-rollback-created",
         }
     }
 }
@@ -107,6 +121,9 @@ impl FromStr for ReasonCode {
             "foundation_seed" => Ok(Self::FoundationSeed),
             "draft_change" => Ok(Self::DraftChange),
             "preview_assessment" => Ok(Self::PreviewAssessment),
+            "change_approval" => Ok(Self::ChangeApproval),
+            "change_scheduled" => Ok(Self::ChangeScheduled),
+            "rollback_created" => Ok(Self::RollbackCreated),
             _ => Err(invalid()),
         }
     }
@@ -133,6 +150,9 @@ pub enum AuditMetadata {
     Scheduled(ScheduledMetadata),
     Draft(DraftMetadata),
     Preview(PreviewMetadata),
+    Approval(ApprovalMetadata),
+    Schedule(ScheduleMetadata),
+    Rollback(RollbackMetadata),
 }
 
 /// Exact reviewed revision, baseline and canonical digest; no evidence payload text.
@@ -167,6 +187,111 @@ impl PreviewMetadata {
     #[must_use]
     pub const fn digest(&self) -> crate::domain::change_hash::RevisionDigest {
         self.digest
+    }
+}
+
+/// Exact reviewed revision, baseline and approval identity; no evidence payload text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalMetadata {
+    revision_id: RevisionId,
+    baseline_version: VersionId,
+    preview_id: PreviewId,
+}
+
+impl ApprovalMetadata {
+    #[must_use]
+    pub const fn new(
+        revision_id: RevisionId,
+        baseline_version: VersionId,
+        preview_id: PreviewId,
+    ) -> Self {
+        Self {
+            revision_id,
+            baseline_version,
+            preview_id,
+        }
+    }
+    #[must_use]
+    pub const fn revision_id(&self) -> RevisionId {
+        self.revision_id
+    }
+    #[must_use]
+    pub const fn baseline_version(&self) -> VersionId {
+        self.baseline_version
+    }
+    #[must_use]
+    pub const fn preview_id(&self) -> PreviewId {
+        self.preview_id
+    }
+}
+
+/// Rollback preserves exact historical version identity; no arbitrary text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollbackMetadata {
+    historical_version_id: VersionId,
+    new_revision_id: RevisionId,
+    baseline_version: VersionId,
+}
+
+impl RollbackMetadata {
+    #[must_use]
+    pub const fn new(
+        historical_version_id: VersionId,
+        new_revision_id: RevisionId,
+        baseline_version: VersionId,
+    ) -> Self {
+        Self {
+            historical_version_id,
+            new_revision_id,
+            baseline_version,
+        }
+    }
+    #[must_use]
+    pub const fn historical_version_id(&self) -> VersionId {
+        self.historical_version_id
+    }
+    #[must_use]
+    pub const fn new_revision_id(&self) -> RevisionId {
+        self.new_revision_id
+    }
+    #[must_use]
+    pub const fn baseline_version(&self) -> VersionId {
+        self.baseline_version
+    }
+}
+
+/// Scheduled publication identity: exact revision, approval, UTC instant and display zone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleMetadata {
+    revision_id: RevisionId,
+    approval_id: ApprovalId,
+    scheduled_at: crate::domain::scheduled_time::ScheduledTime,
+}
+
+impl ScheduleMetadata {
+    #[must_use]
+    pub const fn new(
+        revision_id: RevisionId,
+        approval_id: ApprovalId,
+        scheduled_at: crate::domain::scheduled_time::ScheduledTime,
+    ) -> Self {
+        Self {
+            revision_id,
+            approval_id,
+            scheduled_at,
+        }
+    }
+    #[must_use]
+    pub const fn revision_id(&self) -> RevisionId {
+        self.revision_id
+    }
+    #[must_use]
+    pub const fn approval_id(&self) -> ApprovalId {
+        self.approval_id
+    }
+    #[must_use]
+    pub const fn scheduled_at(&self) -> &crate::domain::scheduled_time::ScheduledTime {
+        &self.scheduled_at
     }
 }
 
@@ -389,6 +514,15 @@ impl TryFrom<AuditInput> for AuditEntry {
             }
             (AuditAction::Previewed, Subject::Change(_), AuditMetadata::Preview(_)) => {
                 entry.reason == ReasonCode::PreviewAssessment
+            }
+            (AuditAction::Approved, Subject::Change(_), AuditMetadata::Approval(_)) => {
+                entry.reason == ReasonCode::ChangeApproval
+            }
+            (AuditAction::Scheduled, Subject::Change(_), AuditMetadata::Schedule(_)) => {
+                entry.reason == ReasonCode::ChangeScheduled
+            }
+            (AuditAction::RollbackCreated, Subject::Change(_), AuditMetadata::Rollback(_)) => {
+                entry.reason == ReasonCode::RollbackCreated
             }
             _ => false,
         };

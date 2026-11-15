@@ -115,6 +115,7 @@ dependencies = [
  "time",
  "tokio",
  "web",
+ "worker",
 ]
 
 [[package]]
@@ -5173,6 +5174,17 @@ dependencies = [
  "group",
  "hybrid-array",
  "primefield",
+]
+
+[[package]]
+name = "worker"
+version = "0.1.0"
+dependencies = [
+ "admin",
+ "kernel",
+ "testkit",
+ "time",
+ "tokio",
 ]
 
 [[package]]

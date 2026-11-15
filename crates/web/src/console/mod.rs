@@ -9,6 +9,7 @@ pub mod auth;
 pub mod changes;
 pub mod enrollment;
 pub mod guard;
+pub mod publications;
 pub mod settings;
 
 /// Assemble only delivered US1 routes over one application-service port collection.

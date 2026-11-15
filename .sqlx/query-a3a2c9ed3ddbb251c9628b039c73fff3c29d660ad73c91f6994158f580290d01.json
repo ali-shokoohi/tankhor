@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE publication_requests SET state = 'completed', completed_version_id = $1, completed_at = $2, blocked_reason = NULL WHERE id = $3 AND state = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a3a2c9ed3ddbb251c9628b039c73fff3c29d660ad73c91f6994158f580290d01"
+}

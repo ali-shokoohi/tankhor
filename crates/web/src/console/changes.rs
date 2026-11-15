@@ -6,10 +6,14 @@ use std::sync::Arc;
 
 use admin::{
     application::{
+        approve::{Approve, ApproveInput},
         console_services::ConsoleServices,
         get_change::{ChangeDetails, GetChange, GetChangeInput},
+        get_publication::{GetPublication, GetPublicationInput},
         get_setting::{GetSetting, GetSettingInput},
         preview::{Preview, PreviewEvidence, PreviewInput},
+        publish::{Publish, PublishInput},
+        schedule_publish::{SchedulePublish, SchedulePublishInput},
     },
     domain::{
         auth_state::BindingDigest,
@@ -22,6 +26,7 @@ use admin::{
         impact_photos::PhotoAccountSnapshot,
         impact_recovery::PendingRecoverySnapshot,
         impact_uploads::UploadPolicySnapshot,
+        publication::{PublicationCancellationReason, PublicationRequest, PublicationState},
         secrets::SecretBytes,
         settings::{SettingKey, SettingValue},
     },
@@ -41,7 +46,7 @@ use kernel::{
     error::{DomainError, ErrorCategory, ErrorCode},
     locale::Locale,
 };
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
     i18n::ConsoleCatalog,
@@ -62,6 +67,7 @@ struct ChangeQuery {
     lang: Option<String>,
     theme: Option<String>,
     viewport: Option<String>,
+    publication: Option<String>,
 }
 
 #[derive(Template)]
@@ -88,6 +94,16 @@ struct ChangePageTemplate<'a> {
     proposed_value: String,
     detail_action: String,
     preview_action: String,
+    approve_action: String,
+    publish_action: String,
+    schedule_action: String,
+    approval_id: String,
+    approve_label: String,
+    publish_label: String,
+    schedule_label: String,
+    urgent_label: String,
+    scheduled_local_label: String,
+    zone_label: String,
     csrf_token: String,
     submitted_revision: String,
     viewport_label: String,
@@ -106,6 +122,14 @@ struct ChangePageTemplate<'a> {
     already_due_count_label: String,
     already_due_count_display: String,
     conflict_error: String,
+    has_publication: bool,
+    publication_id: String,
+    publication_state: String,
+    publication_reason: String,
+    publication_reason_label: String,
+    scheduled_at: String,
+    executed_at: String,
+    reschedule_label: String,
 }
 
 /// Builds the `GET /console/changes/{id}` router.
@@ -146,6 +170,34 @@ pub fn change_preview_router(
         })
 }
 
+/// Builds the CSRF-protected review, approval, publication and scheduling routes.
+///
+/// # Panics
+/// Panics if the embedded authoritative console catalog cannot be loaded.
+pub fn change_publication_router(
+    services: ConsoleServices,
+    csrf: CsrfProtectionState,
+    cookies: CookieSecurityPolicy,
+) -> Router {
+    let catalog = Arc::new(ConsoleCatalog::load_authoritative().expect("console catalog"));
+    Router::new()
+        .route("/console/changes/{id}/approve", post(handle_approve))
+        .route("/console/changes/{id}/publish", post(handle_publish))
+        .route(
+            "/console/changes/{id}/schedule-publish",
+            post(handle_schedule_publish),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            csrf,
+            enforce_csrf_middleware,
+        ))
+        .with_state(ChangesState {
+            services,
+            catalog,
+            cookies,
+        })
+}
+
 /// Builds the combined change review and preview router.
 pub fn changes_router(
     services: ConsoleServices,
@@ -153,7 +205,12 @@ pub fn changes_router(
     cookies: CookieSecurityPolicy,
 ) -> Router {
     change_detail_router(services.clone(), cookies)
-        .merge(change_preview_router(services, csrf, cookies))
+        .merge(change_preview_router(
+            services.clone(),
+            csrf.clone(),
+            cookies,
+        ))
+        .merge(change_publication_router(services, csrf, cookies))
 }
 
 async fn handle_get_change(
@@ -184,6 +241,27 @@ async fn handle_get_change(
         .await
     {
         Ok(details) => {
+            let publication = if let Some(publication) = query.publication {
+                let service = GetPublication {
+                    uow: state.services.uow.as_ref(),
+                    sessions: state.services.sessions.as_ref(),
+                    admins: state.services.admins.as_ref(),
+                    publications: state.services.publications.as_ref(),
+                    clock: state.services.clock.as_ref(),
+                };
+                match service
+                    .execute(GetPublicationInput {
+                        actor: actor.clone(),
+                        publication,
+                    })
+                    .await
+                {
+                    Ok(publication) => Some(publication),
+                    Err(error) => return publication_error(error),
+                }
+            } else {
+                None
+            };
             let live_value = resolve_live_value(&state.services, actor, details.subject).await;
             let csrf_token = csrf
                 .and_then(|Extension(ctx)| String::from_utf8(ctx.expected_bytes().to_vec()).ok())
@@ -199,9 +277,143 @@ async fn handle_get_change(
                 &csrf_token,
                 None,
                 String::new(),
+                publication.as_ref(),
             )
         }
         Err(error) => map_change_error(error),
+    }
+}
+
+fn publication_redirect(change: &str) -> Response {
+    no_store(
+        (
+            StatusCode::SEE_OTHER,
+            [(header::LOCATION, format!("/console/changes/{change}"))],
+            Html(String::new()),
+        )
+            .into_response(),
+    )
+}
+
+fn publication_error(_error: DomainError) -> Response {
+    no_store((StatusCode::UNPROCESSABLE_ENTITY, Html(String::new())).into_response())
+}
+
+async fn handle_approve(
+    State(state): State<ChangesState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(actor) = extract_session_digest(&state.services, state.cookies, &headers).await else {
+        return no_store((StatusCode::UNAUTHORIZED, Html(String::new())).into_response());
+    };
+    let fields = parse_form_fields(&body);
+    let service = Approve {
+        uow: state.services.uow.as_ref(),
+        sessions: state.services.sessions.as_ref(),
+        admins: state.services.admins.as_ref(),
+        settings: state.services.settings.as_ref(),
+        flags: state.services.flags.as_ref(),
+        changes: state.services.changes.as_ref(),
+        audit: state.services.audit.as_ref(),
+        clock: state.services.clock.as_ref(),
+        ids: state.services.ids.as_ref(),
+    };
+    match service
+        .execute(ApproveInput {
+            actor,
+            change: id.clone(),
+            preview: first_field(&fields, "preview_id")
+                .unwrap_or_default()
+                .to_owned(),
+        })
+        .await
+    {
+        Ok(_) => publication_redirect(&id),
+        Err(error) => publication_error(error),
+    }
+}
+
+async fn handle_publish(
+    State(state): State<ChangesState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(actor) = extract_session_digest(&state.services, state.cookies, &headers).await else {
+        return no_store((StatusCode::UNAUTHORIZED, Html(String::new())).into_response());
+    };
+    let fields = parse_form_fields(&body);
+    let service = Publish {
+        uow: state.services.uow.as_ref(),
+        sessions: state.services.sessions.as_ref(),
+        admins: state.services.admins.as_ref(),
+        settings: state.services.settings.as_ref(),
+        flags: state.services.flags.as_ref(),
+        changes: state.services.changes.as_ref(),
+        publications: state.services.publications.as_ref(),
+        audit: state.services.audit.as_ref(),
+        clock: state.services.clock.as_ref(),
+        ids: state.services.ids.as_ref(),
+    };
+    match service
+        .execute(PublishInput {
+            actor,
+            change: id.clone(),
+            approval: first_field(&fields, "approval_id")
+                .unwrap_or_default()
+                .to_owned(),
+            urgent: first_field(&fields, "urgent") == Some("true"),
+        })
+        .await
+    {
+        Ok(publication) => publication_redirect(&format!("{id}?publication={}", publication.id())),
+        Err(error) => publication_error(error),
+    }
+}
+
+async fn handle_schedule_publish(
+    State(state): State<ChangesState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(actor) = extract_session_digest(&state.services, state.cookies, &headers).await else {
+        return no_store((StatusCode::UNAUTHORIZED, Html(String::new())).into_response());
+    };
+    let fields = parse_form_fields(&body);
+    let service = SchedulePublish {
+        uow: state.services.uow.as_ref(),
+        sessions: state.services.sessions.as_ref(),
+        admins: state.services.admins.as_ref(),
+        settings: state.services.settings.as_ref(),
+        flags: state.services.flags.as_ref(),
+        changes: state.services.changes.as_ref(),
+        publications: state.services.publications.as_ref(),
+        audit: state.services.audit.as_ref(),
+        clock: state.services.clock.as_ref(),
+        ids: state.services.ids.as_ref(),
+    };
+    match service
+        .execute(SchedulePublishInput {
+            actor,
+            change: id.clone(),
+            approval: first_field(&fields, "approval_id")
+                .unwrap_or_default()
+                .to_owned(),
+            local_time: first_field(&fields, "scheduled_local")
+                .unwrap_or_default()
+                .to_owned(),
+            zone: first_field(&fields, "zone").map(ToOwned::to_owned),
+            reschedules: first_field(&fields, "reschedules_publication_id")
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned),
+        })
+        .await
+    {
+        Ok(publication) => publication_redirect(&format!("{id}?publication={}", publication.id())),
+        Err(error) => publication_error(error),
     }
 }
 
@@ -300,6 +512,7 @@ async fn handle_preview(
                 &csrf_token,
                 None,
                 String::new(),
+                None,
             )
         }
         Err(error)
@@ -322,6 +535,7 @@ async fn handle_preview(
                 &csrf_token,
                 Some(submitted_revision),
                 conflict_msg,
+                None,
             )
         }
         Err(error) => map_change_error(error),
@@ -340,6 +554,7 @@ fn render_change_page(
     csrf_token: &str,
     preserved_revision: Option<String>,
     conflict_error: String,
+    publication: Option<&PublicationRequest>,
 ) -> Response {
     let (subject_key, subject_label_key) = match details.subject {
         ChangeSubject::Setting(key) => (
@@ -386,6 +601,36 @@ fn render_change_page(
         |report| format_preview_summary(catalog, locale, details.subject, report),
     );
 
+    let publication_state = publication.map_or("none", |request| match request.state() {
+        PublicationState::Pending => "pending",
+        PublicationState::Blocked => "blocked",
+        PublicationState::Cancelled => "cancelled",
+        PublicationState::Completed => "completed",
+    });
+    let publication_reason = publication
+        .and_then(PublicationRequest::cancellation_reason)
+        .map_or("", |reason| match reason {
+            PublicationCancellationReason::SchedulingAdminRevoked => "scheduling-admin-revoked",
+            PublicationCancellationReason::SchedulingAdminDeactivated => {
+                "scheduling-admin-deactivated"
+            }
+            PublicationCancellationReason::SchedulingAdminEpochChanged => {
+                "scheduling-admin-epoch-changed"
+            }
+        });
+    let publication_reason_label = if publication_reason.is_empty() {
+        String::new()
+    } else {
+        catalog
+            .format(locale, "publication-cancelled-reason", &[])
+            .unwrap_or_default()
+    };
+    let format_instant = |value: Option<OffsetDateTime>| {
+        value
+            .and_then(|instant| instant.format(&Rfc3339).ok())
+            .unwrap_or_default()
+    };
+
     let template = ChangePageTemplate {
         lang: locale.as_tag(),
         dir: locale.direction().as_str(),
@@ -422,6 +667,32 @@ fn render_change_page(
         proposed_value,
         detail_action: format!("/console/changes/{}", details.id),
         preview_action: format!("/console/changes/{}/preview", details.id),
+        approve_action: format!("/console/changes/{}/approve", details.id),
+        publish_action: format!("/console/changes/{}/publish", details.id),
+        schedule_action: format!("/console/changes/{}/schedule-publish", details.id),
+        approval_id: details
+            .approval
+            .as_ref()
+            .map(|approval| approval.id().to_string())
+            .unwrap_or_default(),
+        approve_label: catalog
+            .format(locale, "change-approve-submit", &[])
+            .unwrap_or_default(),
+        publish_label: catalog
+            .format(locale, "change-publish-submit", &[])
+            .unwrap_or_default(),
+        schedule_label: catalog
+            .format(locale, "change-schedule-submit", &[])
+            .unwrap_or_default(),
+        urgent_label: catalog
+            .format(locale, "change-publish-urgent", &[])
+            .unwrap_or_default(),
+        scheduled_local_label: catalog
+            .format(locale, "change-scheduled-local", &[])
+            .unwrap_or_default(),
+        zone_label: catalog
+            .format(locale, "change-scheduled-zone", &[])
+            .unwrap_or_default(),
         csrf_token: csrf_token.to_owned(),
         submitted_revision,
         viewport_label: catalog
@@ -456,6 +727,16 @@ fn render_change_page(
             .unwrap_or_default(),
         already_due_count_display,
         conflict_error,
+        has_publication: publication.is_some(),
+        publication_id: publication.map_or_else(String::new, |request| request.id().to_string()),
+        publication_state: publication_state.to_owned(),
+        publication_reason: publication_reason.to_owned(),
+        publication_reason_label,
+        scheduled_at: format_instant(publication.map(PublicationRequest::scheduled_at)),
+        executed_at: format_instant(publication.and_then(PublicationRequest::completed_at)),
+        reschedule_label: catalog
+            .format(locale, "publication-reschedule-submit", &[])
+            .unwrap_or_default(),
     };
     render_html(status, &template)
 }
@@ -653,7 +934,7 @@ fn resolve_viewport(viewport: Option<&str>) -> &'static str {
     }
 }
 
-async fn extract_session_digest(
+pub(crate) async fn extract_session_digest(
     services: &ConsoleServices,
     cookies: CookieSecurityPolicy,
     headers: &HeaderMap,
@@ -674,7 +955,7 @@ fn extract_cookie(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
     })
 }
 
-fn parse_form_fields(body: &Bytes) -> BTreeMap<String, Vec<String>> {
+pub(crate) fn parse_form_fields(body: &Bytes) -> BTreeMap<String, Vec<String>> {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let Ok(raw) = std::str::from_utf8(body) else {
         return map;
@@ -691,7 +972,10 @@ fn parse_form_fields(body: &Bytes) -> BTreeMap<String, Vec<String>> {
     map
 }
 
-fn first_field<'a>(fields: &'a BTreeMap<String, Vec<String>>, key: &str) -> Option<&'a str> {
+pub(crate) fn first_field<'a>(
+    fields: &'a BTreeMap<String, Vec<String>>,
+    key: &str,
+) -> Option<&'a str> {
     fields.get(key).and_then(|v| v.first()).map(String::as_str)
 }
 
@@ -742,14 +1026,14 @@ fn map_change_error(error: DomainError) -> Response {
     no_store((status, Html(String::new())).into_response())
 }
 
-fn render_html<T: Template>(status: StatusCode, template: &T) -> Response {
+pub(crate) fn render_html<T: Template>(status: StatusCode, template: &T) -> Response {
     let Ok(rendered) = template.render() else {
         return no_store(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     };
     no_store((status, Html(rendered)).into_response())
 }
 
-fn no_store(mut response: Response) -> Response {
+pub(crate) fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),

@@ -346,7 +346,10 @@ pub fn compose_real_access(
             audit: Arc::new(PostgresAuditRepository::new(uow.clone())),
             settings: Arc::new(PostgresSettingsRepository::new(uow.clone())),
             flags: Arc::new(PostgresFlagRepository::new(uow.clone())),
-            changes: Arc::new(PostgresChangeRepository::new(uow)),
+            changes: Arc::new(PostgresChangeRepository::new(uow.clone())),
+            publications: Arc::new(
+                infra_postgres::publication_repository::PostgresPublicationRepository::new(uow),
+            ),
             authenticator: Arc::new(authenticator),
             primary_sms: Arc::new(primary_sms),
             secondary_sms: Arc::new(secondary_sms),
@@ -394,6 +397,11 @@ pub fn compose_fake_access(
             settings: Arc::new(FakeSettingsRepository::new(store.clone())),
             flags: Arc::new(FakeFlagRepository::new(store.clone())),
             changes: Arc::new(FakeChangeRepository::new(store.clone())),
+            publications: Arc::new(
+                testkit::fakes::publication_repository::FakePublicationRepository::new(
+                    store.clone(),
+                ),
+            ),
             authenticator: Arc::new(FakeAdminAuthenticator::controlled_fixture()),
             primary_sms: Arc::new(FakeSmsSender::new(Vec::new())),
             secondary_sms: Arc::new(FakeSmsSender::new(Vec::new())),

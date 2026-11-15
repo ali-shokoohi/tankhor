@@ -42,6 +42,8 @@ pub struct FakeState {
     pub changes: BTreeMap<kernel::ids::ChangeId, admin::domain::change_revision::ChangeDraft>,
     pub previews: BTreeMap<kernel::ids::PreviewId, admin::domain::change_preview::PreviewReport>,
     pub approvals: BTreeMap<kernel::ids::ApprovalId, admin::domain::change_approval::Approval>,
+    pub publications:
+        BTreeMap<kernel::ids::PublicationId, admin::domain::publication::PublicationRequest>,
     pub scratch: BTreeMap<String, String>,
     pub repositories_scratch: BTreeMap<String, BTreeMap<String, String>>,
     pub health_ready: bool,

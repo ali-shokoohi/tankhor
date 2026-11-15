@@ -276,7 +276,7 @@ async fn insert_revision(
         revision.created_by().as_uuid(),
         revision.created_at()
     )
-    .execute(connection)
+    .execute(&mut *connection)
     .await
     .map_err(|error| map_sql(&error))?;
     Ok(())

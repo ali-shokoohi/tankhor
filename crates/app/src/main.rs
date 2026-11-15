@@ -10,10 +10,11 @@ use app::provision_admin::provision_from_env;
 use app::seed_foundation::seed_foundation_from_env;
 use app::serve::run_from_env;
 
+#[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else {
-        eprintln!("usage: app <openapi|serve|provision-admin|migrate|seed-foundation>");
+        eprintln!("usage: app <openapi|serve|worker|provision-admin|migrate|seed-foundation>");
         return ExitCode::from(2);
     };
 
@@ -84,6 +85,30 @@ fn main() -> ExitCode {
         };
         return match runtime.block_on(provision_from_env(args.collect::<Vec<_>>())) {
             Ok(_) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if command == "worker" {
+        if args.next().is_some() {
+            eprintln!("unexpected arguments after `worker`");
+            return ExitCode::from(2);
+        }
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(err) => {
+                eprintln!("failed to initialize async runtime: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match runtime.block_on(app::worker::run_from_env()) {
+            Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("{err}");
                 ExitCode::FAILURE

@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" dir="{{ dir }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ title }}</title><link rel="stylesheet" href="/static/console.css"></head>
+<body class="console-shell"><main class="console-main" id="main-content">
+<h1>{{ title }}</h1>
+<dl data-version-id="{{ version_id }}" data-subject="{{ subject }}"><dt>Version</dt><dd>{{ version_id }}</dd><dt>Subject</dt><dd>{{ subject }}</dd></dl>
+<form method="post" action="{{ rollback_action }}" data-rollback-version-id="{{ version_id }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="subject" value="{{ subject }}">
+  <button type="submit">{{ rollback_label }}</button>
+</form>
+</main><script src="/static/htmx.min.js" defer></script></body></html>

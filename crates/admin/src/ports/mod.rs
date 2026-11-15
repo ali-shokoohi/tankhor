@@ -8,6 +8,7 @@ pub mod change_repository;
 pub mod flag_repository;
 pub mod health_probe;
 pub mod otp_challenge_repository;
+pub mod publication_repository;
 pub mod rate_limit_repository;
 pub mod session_store;
 pub mod settings_repository;

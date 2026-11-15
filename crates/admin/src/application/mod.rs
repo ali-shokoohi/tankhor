@@ -1,11 +1,13 @@
 //! Admin application services and transactional orchestration helpers.
 
+pub mod approve;
 pub mod bootstrap_admin;
 pub mod console_access;
 pub mod console_services;
 pub mod enrollment;
 pub mod get_change;
 pub mod get_enrollment;
+pub mod get_publication;
 pub mod get_setting;
 pub mod get_version;
 pub mod health;
@@ -16,10 +18,14 @@ pub mod list_settings;
 pub mod passkey;
 pub mod prepare_access_form;
 pub mod preview;
+pub mod publish;
 pub mod read_transaction;
 pub mod recover_admin;
 pub mod request_admin_otp;
+pub mod rollback;
 pub mod save_draft;
+pub mod schedule_publish;
+pub mod scheduled_publish;
 pub mod seed_foundation;
 pub mod sign_out;
 pub mod totp;
