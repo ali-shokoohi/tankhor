@@ -32,6 +32,8 @@ fn main() -> ExitCode {
         };
     }
 
+    app::telemetry::init();
+
     if command == "migrate" {
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()

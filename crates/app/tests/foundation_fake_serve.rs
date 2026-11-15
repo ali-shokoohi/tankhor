@@ -120,7 +120,7 @@ try:
         "swagger": fetch("/api/docs/"),
         "absent_settings": fetch("/console/settings"),
         "absent_flags": fetch("/console/flags"),
-        "absent_audit": fetch("/console/audit"),
+        "audit": fetch("/console/audit"),
         "absent_api_settings": fetch("/api/v1/settings"),
     }
     print(json.dumps(results))
@@ -207,15 +207,19 @@ PY
     assert_eq!(report["swagger"]["status"], 200);
 
     // Undelivered management routes MUST remain unregistered (404), never placeholder stubs.
-    for absent_key in [
-        "absent_settings",
-        "absent_flags",
-        "absent_audit",
-        "absent_api_settings",
-    ] {
+    for absent_key in ["absent_settings", "absent_flags", "absent_api_settings"] {
         assert_eq!(
             report[absent_key]["status"], 404,
             "undelivered route `{absent_key}` must return 404, not a placeholder handler"
         );
     }
+
+    // T433 delivered the read-only audit console; anonymous callers are refused uncached.
+    assert_eq!(report["audit"]["status"], 401);
+    let audit_headers = report["audit"]["headers"].as_object().unwrap();
+    let cache_control = audit_headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+        .map(|(_, value)| value.as_str().unwrap());
+    assert_eq!(cache_control, Some("no-store"));
 }

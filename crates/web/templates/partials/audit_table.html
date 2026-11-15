@@ -1,0 +1,9 @@
+{% if entries.is_empty() %}<p>{{ empty }}</p>{% else %}
+<table>
+<thead><tr><th>ID</th><th>{{ actor_label }}</th><th>{{ action_label }}</th><th>{{ subject_label }}</th><th>{{ from_label }}</th><th>Reason</th><th>Metadata</th></tr></thead>
+<tbody>{% for entry in entries %}
+<tr><td><code>{{ entry.id }}</code></td><td><code>{{ entry.actor }}</code></td><td>{{ entry.action }}</td><td><code>{{ entry.subject }}</code></td><td><time>{{ entry.occurred_at }}</time></td><td>{{ entry.reason }}</td><td><code>{{ entry.metadata }}</code></td></tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}
+{% if !next_url.is_empty() %}<p><a rel="next" href="{{ next_url }}">{{ next }}</a></p>{% endif %}

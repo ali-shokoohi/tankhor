@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ heading }}</title></head>
+<body><main>
+<h1>{{ heading }}</h1>
+<form method="get" action="/console/audit">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <label>{{ actor_label }}<input name="actor" value="{{ actor }}" autocomplete="off"></label>
+  <label>{{ action_label }}<input name="action" value="{{ action }}" autocomplete="off"></label>
+  <label>{{ subject_label }}<input name="subject" value="{{ subject }}" autocomplete="off"></label>
+  <label>{{ from_label }}<input name="from" value="{{ from }}" autocomplete="off"></label>
+  <label>{{ until_label }}<input name="until" value="{{ until }}" autocomplete="off"></label>
+  <label>{{ limit_label }}<input type="number" name="limit" min="1" max="100" value="{{ limit }}"></label>
+  <button type="submit">{{ apply }}</button>
+</form>
+{% include "partials/audit_table.html" %}
+</main></body>
+</html>

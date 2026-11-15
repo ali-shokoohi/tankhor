@@ -15,7 +15,7 @@ use kernel::{
 };
 use testkit::fakes::{
     admin_authenticator::FakeAdminAuthenticator, admin_repository::FakeAdminRepository,
-    clock::FixedClock, id_generator::SequenceIdGenerator,
+    audit_repository::FakeAuditRepository, clock::FixedClock, id_generator::SequenceIdGenerator,
     otp_challenge_repository::FakeOtpChallengeRepository,
     rate_limit_repository::FakeRateLimitRepository, sms_sender::FakeSmsSender, store::FakeStore,
     unit_of_work::FakeUnitOfWork,
@@ -71,6 +71,7 @@ async fn sms_acceptance_is_not_primary_proof() {
     let admins = FakeAdminRepository::new(store.clone());
     let rates = FakeRateLimitRepository::new(store.clone());
     let otps = FakeOtpChallengeRepository::new(store.clone());
+    let audits = FakeAuditRepository::new(store.clone());
     let crypto = FakeAdminAuthenticator::controlled_fixture();
     let clock = FixedClock::new(now);
     let ids = SequenceIdGenerator::new(100);
@@ -89,6 +90,7 @@ async fn sms_acceptance_is_not_primary_proof() {
         admins: &admins,
         rates: &rates,
         otps: &otps,
+        audits: &audits,
         authenticator: &crypto,
         clock: &clock,
         ids: &ids,

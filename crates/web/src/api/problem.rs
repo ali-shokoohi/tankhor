@@ -43,7 +43,7 @@ impl ProblemDetails {
             title: title.into(),
             status: status.as_u16(),
             detail: detail.into(),
-            instance: instance.into(),
+            instance: sanitize_instance(&instance.into()),
         }
     }
 
@@ -168,6 +168,37 @@ impl ProblemDetails {
             ),
         )
     }
+}
+
+/// Keeps only the static `/api/v1/<resource>` prefix of a request path; deeper, dynamic or
+/// unrecognised segments, query strings and fragments never reach a problem document.
+fn sanitize_instance(raw: &str) -> String {
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let mut kept = String::new();
+    let mut complete = true;
+    for (index, segment) in path.split('/').filter(|s| !s.is_empty()).enumerate() {
+        let allowed = match index {
+            0 => segment == "api" || segment == "console",
+            1 => segment == "v1" || is_static_word(segment),
+            2 => is_static_word(segment),
+            _ => false,
+        };
+        if !allowed {
+            complete = false;
+            break;
+        }
+        kept.push('/');
+        kept.push_str(segment);
+    }
+    if complete { kept } else { kept + "/:redacted" }
+}
+
+fn is_static_word(segment: &str) -> bool {
+    segment.len() <= 24
+        && segment.starts_with(|c: char| c.is_ascii_lowercase())
+        && segment
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
 }
 
 /// Axum response wrapper serializing [`ProblemDetails`] with `application/problem+json`.

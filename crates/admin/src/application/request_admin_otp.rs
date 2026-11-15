@@ -3,6 +3,7 @@
 use crate::{
     domain::{
         admin_state::AdminState,
+        audit::{Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, ReasonCode, Subject},
         auth_state::{AuthPurpose, BindingDigest},
         otp_state::{OtpBinding, OtpInput, OtpState},
         secrets::SecretBytes,
@@ -11,6 +12,7 @@ use crate::{
     ports::{
         admin_authenticator::AdminAuthenticator,
         admin_repository::{AdminRepository, IdentityDigest},
+        audit_repository::AuditRepository,
         otp_challenge_repository::{OtpChallengeRepository, SubmissionCategory},
         rate_limit_repository::{
             RateLimitKey, RateLimitPurpose, RateLimitRepository, RateLimitScope,
@@ -44,6 +46,7 @@ pub struct RequestAdminOtp<'a> {
     pub admins: &'a dyn AdminRepository,
     pub rates: &'a dyn RateLimitRepository,
     pub otps: &'a dyn OtpChallengeRepository,
+    pub audits: &'a dyn AuditRepository,
     pub authenticator: &'a dyn AdminAuthenticator,
     pub clock: &'a dyn Clock,
     pub ids: &'a dyn IdGenerator,
@@ -66,6 +69,8 @@ impl RequestAdminOtp<'_> {
         };
         let id = self.ids.next_challenge_id().await?;
         let otp = self.authenticator.issue_otp(id).await?;
+        let audit_id = self.ids.next_audit_id().await?;
+        let event_key = self.ids.next_audit_id().await?;
         let expires_at = now
             .checked_add(self.policy.otp_ttl().try_into().map_err(|_| invalid())?)
             .ok_or_else(invalid)?;
@@ -108,7 +113,22 @@ impl RequestAdminOtp<'_> {
                     .map_err(|_| invalid())?,
                 failed_attempts: failures,
             })?;
-            self.otps.issue(&mut tx, state, request.predecessor).await
+            self.otps.issue(&mut tx, state, request.predecessor).await?;
+            self.audits
+                .append(
+                    &mut tx,
+                    AuditEntry::try_from(AuditInput {
+                        id: audit_id,
+                        event_key,
+                        actor: Some(Actor::Admin(admin.id())),
+                        action: Some(AuditAction::OtpRequested),
+                        subject: Some(Subject::Admin(admin.id())),
+                        occurred_at: Some(now),
+                        reason: Some(ReasonCode::Authentication),
+                        metadata: AuditMetadata::None,
+                    })?,
+                )
+                .await
         }
         .await;
         if let Err(error) = persist {
@@ -124,27 +144,30 @@ impl RequestAdminOtp<'_> {
             template: SmsTemplate::AdminOtp,
             expires_at,
         };
-        let primary = self.primary.send_otp(sms.clone()).await;
-        let category = if matches!(
-            primary,
-            SubmissionCategory::Unavailable | SubmissionCategory::Unknown
-        ) {
-            let secondary = self.secondary.send_otp(sms).await;
-            // A later rejection cannot prove that an ambiguous first attempt was not delivered.
-            if primary == SubmissionCategory::Unknown && secondary != SubmissionCategory::Accepted {
-                SubmissionCategory::Unknown
-            } else {
-                secondary
-            }
-        } else {
-            primary
-        };
+        let category = self.submit(sms).await;
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         if let Err(error) = self.otps.record_submission(&mut tx, id, category).await {
             self.uow.rollback(tx).await?;
             return Err(error);
         }
         self.uow.commit(tx).await
+    }
+
+    async fn submit(&self, sms: OtpSms) -> SubmissionCategory {
+        let primary = self.primary.send_otp(sms.clone()).await;
+        if !matches!(
+            primary,
+            SubmissionCategory::Unavailable | SubmissionCategory::Unknown
+        ) {
+            return primary;
+        }
+        let secondary = self.secondary.send_otp(sms).await;
+        // A later rejection cannot prove that an ambiguous first attempt was not delivered.
+        if primary == SubmissionCategory::Unknown && secondary != SubmissionCategory::Accepted {
+            SubmissionCategory::Unknown
+        } else {
+            secondary
+        }
     }
 
     async fn reserve(

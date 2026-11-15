@@ -9,7 +9,7 @@ use admin::{
     },
     domain::{
         admin_state::{AdminState, Eligibility, SecurityEpoch},
-        audit::{AuditAction, Factor, ReasonCode},
+        audit::{AuditAction, AuditEntry, Factor, ReasonCode},
         auth_state::BindingDigest,
         change_revision::{ChangeDraft, ChangeSubject, ChangeValue},
         session_state::{SessionInput, SessionState},
@@ -17,6 +17,7 @@ use admin::{
     },
     ports::{
         admin_repository::{AdminRepository, IdentityDigest},
+        audit_repository::{AuditFilter, AuditQuery, AuditRepository},
         session_store::{SessionRecord, SessionStore},
         settings_repository::{SettingVersion, SettingsRepository},
     },
@@ -24,8 +25,9 @@ use admin::{
 use infra_postgres::{
     admin_repository::PostgresAdminRepository, audit_repository::PostgresAuditRepository,
     change_repository::PostgresChangeRepository, flag_repository::PostgresFlagRepository,
-    health_probe::PostgresHealthProbe, session_store::PostgresSessionStore,
-    settings_repository::PostgresSettingsRepository, unit_of_work::PostgresUnitOfWork,
+    health_probe::PostgresHealthProbe, publication_repository::PostgresPublicationRepository,
+    session_store::PostgresSessionStore, settings_repository::PostgresSettingsRepository,
+    unit_of_work::PostgresUnitOfWork,
 };
 use kernel::{
     error::DomainError,
@@ -90,6 +92,7 @@ pub struct RealSettings {
     pub settings: PostgresSettingsRepository,
     pub flags: PostgresFlagRepository,
     pub changes: PostgresChangeRepository,
+    pub publications: PostgresPublicationRepository,
     pub audit: PostgresAuditRepository,
     pub probe: PostgresHealthProbe,
     pub clock: FixedClock,
@@ -114,6 +117,7 @@ impl RealSettingsFixture {
             settings: PostgresSettingsRepository::new(uow.clone()),
             flags: PostgresFlagRepository::new(uow.clone()),
             changes: PostgresChangeRepository::new(uow.clone()),
+            publications: PostgresPublicationRepository::new(uow.clone()),
             audit: PostgresAuditRepository::new(uow.clone()),
             probe: PostgresHealthProbe::new(pool),
             clock: FixedClock::new(now()),
@@ -199,6 +203,18 @@ impl RealSettingsFixture {
         expected_head: Option<RevisionId>,
         value: ChangeValue,
     ) -> Result<ChangeDraft, DomainError> {
+        self.save_draft_with_schedule(actor, change, expected_head, value, None)
+            .await
+    }
+
+    pub async fn save_draft_with_schedule(
+        &self,
+        actor: BindingDigest,
+        change: Option<ChangeId>,
+        expected_head: Option<RevisionId>,
+        value: ChangeValue,
+        schedule: Option<admin::application::save_draft::ScheduleInput>,
+    ) -> Result<ChangeDraft, DomainError> {
         SaveDraft {
             uow: &self.services.uow,
             sessions: &self.services.sessions,
@@ -217,7 +233,7 @@ impl RealSettingsFixture {
             value,
             reason: ReasonCode::DraftChange,
             expected_head,
-            schedule: None,
+            schedule,
         })
         .await
     }
@@ -314,6 +330,32 @@ impl RealSettingsFixture {
             .fetch_one(self.services.uow.pool())
             .await
             .expect("count change revisions")
+    }
+
+    pub async fn audit_entries(&self, action: AuditAction) -> Vec<AuditEntry> {
+        let mut tx = self
+            .services
+            .uow
+            .begin(TransactionMode::ReadOnly)
+            .await
+            .unwrap();
+        let page = self
+            .services
+            .audit
+            .search(
+                &mut tx,
+                AuditQuery::new(
+                    AuditFilter::new(None, Some(action), None, None, None).unwrap(),
+                    None,
+                    100,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        self.services.uow.commit(tx).await.unwrap();
+        assert!(page.next.is_none());
+        page.entries
     }
 
     pub async fn close(self) {

@@ -346,6 +346,9 @@ impl AuditRow {
             _ => return Err(unavailable()),
         };
         let metadata = match action {
+            AuditAction::OtpRequested
+            | AuditAction::PrimaryVerified
+            | AuditAction::FoundationSeeded => AuditMetadata::None,
             AuditAction::SignedIn | AuditAction::EnrollmentStarted => {
                 AuditMetadata::Factor(parse_factor(self.factor.as_deref())?)
             }
@@ -377,7 +380,6 @@ impl AuditRow {
                     self.executed_at.ok_or_else(unavailable)?,
                 )
             }
-            AuditAction::FoundationSeeded => AuditMetadata::None,
             AuditAction::DraftSaved => AuditMetadata::Draft(DraftMetadata::new(
                 self.before_value.as_deref().map(parse_value).transpose()?,
                 parse_value(self.after_value.as_deref().ok_or_else(unavailable)?)?,
@@ -457,6 +459,8 @@ fn subject_parts(subject: Subject) -> (&'static str, Uuid) {
 
 const fn action_name(action: AuditAction) -> &'static str {
     match action {
+        AuditAction::OtpRequested => "otp_requested",
+        AuditAction::PrimaryVerified => "primary_verified",
         AuditAction::SignedIn => "signed_in",
         AuditAction::EnrollmentStarted => "enrollment_started",
         AuditAction::EnrollmentConfirmed => "enrollment_confirmed",
@@ -475,6 +479,8 @@ const fn action_name(action: AuditAction) -> &'static str {
 
 fn parse_action(value: &str) -> Result<AuditAction, DomainError> {
     match value {
+        "otp_requested" => Ok(AuditAction::OtpRequested),
+        "primary_verified" => Ok(AuditAction::PrimaryVerified),
         "signed_in" => Ok(AuditAction::SignedIn),
         "enrollment_started" => Ok(AuditAction::EnrollmentStarted),
         "enrollment_confirmed" => Ok(AuditAction::EnrollmentConfirmed),

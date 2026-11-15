@@ -26,6 +26,7 @@ pub mod rollback;
 pub mod save_draft;
 pub mod schedule_publish;
 pub mod scheduled_publish;
+pub mod search_audit;
 pub mod seed_foundation;
 pub mod sign_out;
 pub mod totp;

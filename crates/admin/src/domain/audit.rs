@@ -19,6 +19,8 @@ pub enum Actor {
 /// Closed event identifiers, extended by their driving workflow tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditAction {
+    OtpRequested,
+    PrimaryVerified,
     SignedIn,
     EnrollmentStarted,
     EnrollmentConfirmed,
@@ -458,6 +460,11 @@ impl TryFrom<AuditInput> for AuditEntry {
         };
         let valid = match (&entry.action, &entry.subject, &entry.metadata) {
             (
+                AuditAction::OtpRequested | AuditAction::PrimaryVerified,
+                Subject::Admin(target),
+                AuditMetadata::None,
+            )
+            | (
                 AuditAction::SignedIn | AuditAction::EnrollmentStarted,
                 Subject::Admin(target),
                 AuditMetadata::Factor(_),

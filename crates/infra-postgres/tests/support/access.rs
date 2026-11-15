@@ -10,7 +10,7 @@ use admin::{
     },
     domain::{
         admin_state::{AdminState, Eligibility, SecurityEpoch},
-        audit::Factor,
+        audit::{AuditAction, AuditEntry, Factor},
         auth_state::{AuthBinding, AuthInput, AuthPurpose, AuthStage, AuthState, BindingDigest},
         credential_state::{CredentialKind, CredentialState},
         otp_state::OtpDigest,
@@ -28,6 +28,7 @@ use admin::{
             AdminCredentialRepository, CredentialMaterial, CredentialRecord,
         },
         admin_repository::{AdminRepository, IdentityDigest},
+        audit_repository::{AuditFilter, AuditQuery, AuditRepository},
         session_store::{PendingCheck, PendingRecord, SessionRecord, SessionStore},
     },
 };
@@ -182,6 +183,7 @@ impl RealAccess {
             admins: &self.admins,
             rates: &self.rates,
             otps: &self.otps,
+            audits: &self.audit,
             authenticator: &self.authenticator,
             clock: &self.clock,
             ids: &self.ids,
@@ -568,6 +570,57 @@ impl RealAccess {
         .unwrap()
     }
 
+    pub async fn install_audit_rejection(&self) {
+        sqlx::raw_sql(
+            "CREATE OR REPLACE FUNCTION reject_access_audit()
+             RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER AS $$
+             BEGIN
+                 RAISE EXCEPTION 'injected audit dependency failure';
+             END;
+             $$;
+             CREATE TRIGGER reject_access_audit
+             BEFORE INSERT ON audit_log
+             FOR EACH ROW EXECUTE FUNCTION reject_access_audit();",
+        )
+        .execute(self.database.admin_pool())
+        .await
+        .expect("install real audit failure trigger");
+    }
+
+    pub async fn remove_audit_rejection(&self) {
+        sqlx::raw_sql("DROP TRIGGER IF EXISTS reject_access_audit ON audit_log")
+            .execute(self.database.admin_pool())
+            .await
+            .expect("remove injected audit failure");
+    }
+
+    pub async fn audit_entries(&self, action: AuditAction) -> Vec<AuditEntry> {
+        let mut tx = self.uow.begin(TransactionMode::ReadOnly).await.unwrap();
+        let page = self
+            .audit
+            .search(
+                &mut tx,
+                AuditQuery::new(
+                    AuditFilter::new(None, Some(action), None, None, None).unwrap(),
+                    None,
+                    100,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        self.uow.commit(tx).await.unwrap();
+        assert!(page.next.is_none());
+        page.entries
+    }
+
+    pub async fn otp_count(&self) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM admin_otp_challenges")
+            .fetch_one(self.uow.pool())
+            .await
+            .unwrap()
+    }
+
     pub async fn close(self) {
         self.uow.pool().close().await;
         self.database.close().await;
@@ -735,9 +788,9 @@ impl AdminAuthenticator for CoordinatedAuthenticator<'_> {
 }
 
 pub struct SmsFixture {
-    server: MockServer,
-    primary: KavenegarSender,
-    secondary: SmsIrSender,
+    pub server: MockServer,
+    pub primary: KavenegarSender,
+    pub secondary: SmsIrSender,
 }
 
 impl SmsFixture {

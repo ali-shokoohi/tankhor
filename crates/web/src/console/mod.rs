@@ -5,6 +5,7 @@ use std::sync::Arc;
 pub use admin::application::console_services::ConsoleServices;
 
 pub mod admins;
+pub mod audit;
 pub mod auth;
 pub mod changes;
 pub mod enrollment;
@@ -63,6 +64,7 @@ pub fn access_router(
             csrf.clone(),
             cookies,
         ))
+        .merge(audit::audit_router(services.clone(), cookies))
         .merge(enrollment::enrollment_router(services.clone(), cookies))
         .merge(enrollment::enroll_passkey_begin_router(
             services.clone(),

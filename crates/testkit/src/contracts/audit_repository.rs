@@ -40,6 +40,11 @@ fn admin(number: u16) -> AdminId {
 fn entry(number: u16, actor: u16, seconds: i64, action: AuditAction) -> AuditEntry {
     let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(seconds);
     let (subject, reason, metadata) = match action {
+        AuditAction::OtpRequested | AuditAction::PrimaryVerified => (
+            Subject::Admin(admin(actor)),
+            ReasonCode::Authentication,
+            AuditMetadata::None,
+        ),
         AuditAction::SignedIn | AuditAction::EnrollmentStarted => (
             Subject::Admin(admin(actor)),
             ReasonCode::Authentication,
@@ -153,6 +158,41 @@ fn entry(number: u16, actor: u16, seconds: i64, action: AuditAction) -> AuditEnt
         metadata,
     })
     .unwrap()
+}
+
+/// Complete closed action inventory for real-adapter regression acceptance.
+/// # Panics
+/// Panics only if the fixed inventory fixtures stop being valid audit entries.
+#[must_use]
+pub fn action_inventory() -> Vec<AuditEntry> {
+    [
+        AuditAction::OtpRequested,
+        AuditAction::PrimaryVerified,
+        AuditAction::SignedIn,
+        AuditAction::EnrollmentStarted,
+        AuditAction::EnrollmentConfirmed,
+        AuditAction::Invited,
+        AuditAction::Recovered,
+        AuditAction::Published,
+        AuditAction::ScheduledCancelled,
+        AuditAction::Scheduled,
+        AuditAction::Approved,
+        AuditAction::RollbackCreated,
+        AuditAction::FoundationSeeded,
+        AuditAction::DraftSaved,
+        AuditAction::Previewed,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, action)| {
+        entry(
+            u16::try_from(index + 100).unwrap(),
+            1,
+            i64::try_from(index + 100).unwrap(),
+            action,
+        )
+    })
+    .collect()
 }
 
 fn all() -> AuditFilter {

@@ -21,7 +21,7 @@ use kernel::{
 };
 use testkit::fakes::{
     admin_authenticator::FakeAdminAuthenticator, admin_repository::FakeAdminRepository,
-    clock::FixedClock, id_generator::SequenceIdGenerator,
+    audit_repository::FakeAuditRepository, clock::FixedClock, id_generator::SequenceIdGenerator,
     otp_challenge_repository::FakeOtpChallengeRepository,
     rate_limit_repository::FakeRateLimitRepository, session_store::FakeSessionStore,
     sms_sender::FakeSmsSender, store::FakeStore, unit_of_work::FakeUnitOfWork,
@@ -60,6 +60,7 @@ async fn primary_proof_is_browser_bound_and_one_use() {
         let admins = FakeAdminRepository::new(store.clone());
         let rates = FakeRateLimitRepository::new(store.clone());
         let otps = FakeOtpChallengeRepository::new(store.clone());
+        let audits = FakeAuditRepository::new(store.clone());
         let sessions = FakeSessionStore::new(store.clone());
         let crypto = FakeAdminAuthenticator::controlled_fixture();
         let clock = FixedClock::new(now);
@@ -72,6 +73,7 @@ async fn primary_proof_is_browser_bound_and_one_use() {
             admins: &admins,
             rates: &rates,
             otps: &otps,
+            audits: &audits,
             authenticator: &crypto,
             clock: &clock,
             ids: &ids,
@@ -122,6 +124,7 @@ async fn primary_proof_is_browser_bound_and_one_use() {
             rates: &rates,
             otps: &otps,
             sessions: &sessions,
+            audits: &audits,
             authenticator: &crypto,
             clock: verification_clock,
             ids: &ids,

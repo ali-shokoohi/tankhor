@@ -3,6 +3,7 @@ use super::request_admin_otp::normalize_phone;
 use crate::{
     domain::{
         admin_state::AdminState,
+        audit::{Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, ReasonCode, Subject},
         auth_state::{AuthBinding, AuthInput, AuthPurpose, AuthStage, AuthState, BindingDigest},
         otp_state::OtpState,
         secrets::SecretBytes,
@@ -11,6 +12,7 @@ use crate::{
     ports::{
         admin_authenticator::{AdminAuthenticator, TokenPurpose},
         admin_repository::AdminRepository,
+        audit_repository::AuditRepository,
         otp_challenge_repository::{OtpChallengeRepository, OtpCheck},
         rate_limit_repository::{
             RateLimitKey, RateLimitPurpose, RateLimitRepository, RateLimitScope,
@@ -20,7 +22,7 @@ use crate::{
 };
 use kernel::{
     error::{DomainError, ErrorCode},
-    ids::ChallengeId,
+    ids::{AdminId, ChallengeId},
     ports::{
         clock::Clock,
         id_generator::IdGenerator,
@@ -52,6 +54,7 @@ pub struct VerifyAdminOtp<'a> {
     pub rates: &'a dyn RateLimitRepository,
     pub otps: &'a dyn OtpChallengeRepository,
     pub sessions: &'a dyn SessionStore,
+    pub audits: &'a dyn AuditRepository,
     pub authenticator: &'a dyn AdminAuthenticator,
     pub clock: &'a dyn Clock,
     pub ids: &'a dyn IdGenerator,
@@ -101,8 +104,12 @@ impl VerifyAdminOtp<'_> {
                     .ok_or_else(denied)?,
             })?;
             Some((
-                PrimaryProof { token, binding },
+                PrimaryProof {
+                    token,
+                    binding: binding.clone(),
+                },
                 PendingRecord::new(reference, state, None, None)?,
+                self.primary_verified_audit(admin.id(), now).await?,
             ))
         } else {
             None
@@ -129,14 +136,17 @@ impl VerifyAdminOtp<'_> {
                 expected_failed_attempts: otp.failed_attempts(),
                 now,
             };
-            if let Some((_, pending)) = &proof {
+            if let Some((_, pending, audit)) = &proof {
                 pending
                     .state()
                     .check(pending.state().binding(), &admin, now)?;
                 self.otps
                     .consume_once(&mut tx, check, otp.digest().clone())
                     .await?;
-                self.sessions.create_pending(&mut tx, pending.clone()).await
+                self.sessions
+                    .create_pending(&mut tx, pending.clone())
+                    .await?;
+                self.audits.append(&mut tx, audit.clone()).await
             } else {
                 self.otps.record_failure(&mut tx, check).await
             }
@@ -147,7 +157,24 @@ impl VerifyAdminOtp<'_> {
             return Err(error);
         }
         self.uow.commit(tx).await?;
-        proof.map(|(proof, _)| proof).ok_or_else(denied)
+        proof.map(|(proof, _, _)| proof).ok_or_else(denied)
+    }
+
+    async fn primary_verified_audit(
+        &self,
+        admin: AdminId,
+        now: OffsetDateTime,
+    ) -> Result<AuditEntry, DomainError> {
+        AuditEntry::try_from(AuditInput {
+            id: self.ids.next_audit_id().await?,
+            event_key: self.ids.next_audit_id().await?,
+            actor: Some(Actor::Admin(admin)),
+            action: Some(AuditAction::PrimaryVerified),
+            subject: Some(Subject::Admin(admin)),
+            occurred_at: Some(now),
+            reason: Some(ReasonCode::Authentication),
+            metadata: AuditMetadata::None,
+        })
     }
 
     async fn snapshot(&self, request: &VerifyOtp) -> Result<(AdminState, OtpState), DomainError> {

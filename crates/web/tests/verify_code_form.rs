@@ -90,7 +90,19 @@ async fn verify_code_form_sets_restricted_proof_only() {
     assert!(proof_cookie.contains("SameSite=Lax"));
     let state = fixture.store.try_read_committed().unwrap();
     assert!(state.admin_sessions.is_empty());
-    assert!(state.audit_entries.is_empty());
+    let mut actions: Vec<_> = state
+        .audit_entries
+        .values()
+        .map(admin::domain::audit::AuditEntry::action)
+        .collect();
+    actions.sort_by_key(|action| format!("{action:?}"));
+    assert_eq!(
+        actions,
+        [
+            admin::domain::audit::AuditAction::OtpRequested,
+            admin::domain::audit::AuditAction::PrimaryVerified
+        ]
+    );
     assert_eq!(state.admin_pending.len(), 1);
     let pending = state.admin_pending.values().next().unwrap();
     assert_eq!(

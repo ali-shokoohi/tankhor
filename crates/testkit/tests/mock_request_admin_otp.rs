@@ -11,6 +11,7 @@ use admin::{
     ports::{
         admin_authenticator::{IssuedOtp, MockAdminAuthenticator},
         admin_repository::{IdentityDigest, MockAdminRepository},
+        audit_repository::MockAuditRepository,
         otp_challenge_repository::{MockOtpChallengeRepository, SubmissionCategory},
         rate_limit_repository::{MockRateLimitRepository, RateLimitStatus},
         sms_sender::MockSmsSender,
@@ -102,6 +103,17 @@ async fn sms_failover_reuses_challenge_and_expiry() {
         ids.expect_next_challenge_id()
             .times(1)
             .returning(move || Ok(id));
+        ids.expect_next_audit_id()
+            .times(2)
+            .returning(|| Ok("019a53a0-0000-7000-8000-000000000040".parse().unwrap()));
+        let mut audits = MockAuditRepository::new();
+        audits.expect_append().times(1).returning(|_, entry| {
+            assert_eq!(
+                entry.action(),
+                admin::domain::audit::AuditAction::OtpRequested
+            );
+            Ok(())
+        });
         let mut uow = MockUnitOfWork::new();
         let log = events.clone();
         uow.expect_begin().returning(move |mode| {
@@ -200,6 +212,7 @@ async fn sms_failover_reuses_challenge_and_expiry() {
             admins: &admins,
             rates: &rates,
             otps: &otps,
+            audits: &audits,
             authenticator: &crypto,
             clock: &clock,
             ids: &ids,
@@ -221,6 +234,7 @@ async fn invalid_identity_never_generates_or_sends_otp() {
     let admins = MockAdminRepository::new();
     let rates = MockRateLimitRepository::new();
     let otps = MockOtpChallengeRepository::new();
+    let audits = MockAuditRepository::new();
     let crypto = MockAdminAuthenticator::new();
     let clock = MockClock::new();
     let ids = MockIdGenerator::new();
@@ -232,6 +246,7 @@ async fn invalid_identity_never_generates_or_sends_otp() {
             admins: &admins,
             rates: &rates,
             otps: &otps,
+            audits: &audits,
             authenticator: &crypto,
             clock: &clock,
             ids: &ids,

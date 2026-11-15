@@ -10,6 +10,7 @@ use admin::{
     ports::{
         admin_authenticator::MockAdminAuthenticator,
         admin_repository::{IdentityDigest, MockAdminRepository},
+        audit_repository::MockAuditRepository,
         otp_challenge_repository::MockOtpChallengeRepository,
         rate_limit_repository::{MockRateLimitRepository, RateLimitStatus},
         session_store::MockSessionStore,
@@ -134,6 +135,7 @@ async fn invalid_primary_proof_never_issues_session() {
             });
         otps.expect_consume_once().times(0);
         let mut sessions = MockSessionStore::new();
+        let audits = MockAuditRepository::new();
         sessions.expect_insert().times(0);
         sessions.expect_create_pending().times(0);
         let service = VerifyAdminOtp {
@@ -142,6 +144,7 @@ async fn invalid_primary_proof_never_issues_session() {
             rates: &rates,
             otps: &otps,
             sessions: &sessions,
+            audits: &audits,
             authenticator: &crypto,
             clock: &clock,
             ids: &ids,

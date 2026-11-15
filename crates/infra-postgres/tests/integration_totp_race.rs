@@ -9,7 +9,10 @@ use admin::{
         totp::{FinishTotp, FinishTotpInput},
         verify_admin_otp::{VerifyAdminOtp, VerifyOtp},
     },
-    domain::auth_state::{AuthPurpose, BindingDigest},
+    domain::{
+        audit::AuditAction,
+        auth_state::{AuthPurpose, BindingDigest},
+    },
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use testkit::fixtures::database::FixtureDatabase;
@@ -82,6 +85,7 @@ async fn otp_and_totp_consumption_are_single_use_under_race(
         rates: &access.rates,
         otps: &access.otps,
         sessions: &access.sessions,
+        audits: &access.audit,
         authenticator: &first_crypto,
         clock: &access.clock,
         ids: &access.ids,
@@ -93,6 +97,7 @@ async fn otp_and_totp_consumption_are_single_use_under_race(
         rates: &access.rates,
         otps: &access.otps,
         sessions: &access.sessions,
+        audits: &access.audit,
         authenticator: &second_crypto,
         clock: &access.clock,
         ids: &access.ids,
@@ -105,7 +110,16 @@ async fn otp_and_totp_consumption_are_single_use_under_race(
     assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
     assert_eq!(access.live_pending_count().await, 1);
     assert_eq!(access.session_count().await, 1);
-    assert_eq!(access.audit_count().await, 1);
+    // T415/T417 expanded audit coverage: the TOTP sign-in plus the primary OTP request and
+    // verification are each recorded exactly once; the losing racer adds nothing.
+    assert_eq!(access.audit_count().await, 3);
+    for action in [
+        AuditAction::SignedIn,
+        AuditAction::OtpRequested,
+        AuditAction::PrimaryVerified,
+    ] {
+        assert_eq!(access.audit_entries(action).await.len(), 1, "{action:?}");
+    }
 
     access.close().await;
 }
