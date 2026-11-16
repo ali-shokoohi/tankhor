@@ -1,7 +1,7 @@
 <li class="tk-setting-row" data-setting-key="{{ row.key }}">
-  <a class="tk-setting-link" href="/console/settings/{{ row.key }}">{{ row.label }}</a>
-  <code class="tk-setting-key">{{ row.key }}</code>
-  <span class="tk-setting-value">{{ row.value }}</span>
-  <span class="tk-setting-bounds">{{ row.minimum }}..={{ row.maximum }}</span>
+  <a href="/console/settings/{{ row.key }}?lang={{ lang }}&theme={{ theme }}">{{ row.label }}</a>
+  <code class="tk-setting-key" dir="ltr">{{ row.key }}</code>
+  <span class="tk-setting-value">{{ row.value|digits(lang) }}</span>
+  <span class="tk-setting-bounds">{{ row.minimum|digits(lang) }}..={{ row.maximum|digits(lang) }}</span>
   <span class="tk-setting-unit">{{ row.unit }}</span>
 </li>

@@ -1,0 +1,23 @@
+<form class="tk-preferences-form" method="post" action="/console/preferences" aria-label="{{ preferences_form_label }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="return_to" value="{{ return_to }}">
+  {% for (name, value) in carried_fields %}
+  <input type="hidden" name="{{ name }}" value="{{ value }}">
+  {% endfor %}
+  <div class="tk-preference-group">
+    <label class="tk-label" for="console-locale-select">{{ language_label }}</label>
+    <select class="tk-control" id="console-locale-select" name="lang">
+      <option value="fa" {% if is_locale_fa %}selected{% endif %}>{{ language_fa }}</option>
+      <option value="en" {% if is_locale_en %}selected{% endif %}>{{ language_en }}</option>
+    </select>
+  </div>
+  <div class="tk-preference-group">
+    <label class="tk-label" for="console-theme-select">{{ theme_label }}</label>
+    <select class="tk-control" id="console-theme-select" name="theme">
+      <option value="light" {% if is_theme_light %}selected{% endif %}>{{ theme_light }}</option>
+      <option value="dark" {% if is_theme_dark %}selected{% endif %}>{{ theme_dark }}</option>
+      <option value="system" {% if is_theme_system %}selected{% endif %}>{{ theme_system }}</option>
+    </select>
+  </div>
+  <button class="tk-button tk-button-secondary" type="submit">{{ preferences_apply }}</button>
+</form>

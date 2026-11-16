@@ -1,7 +1,7 @@
 <!doctype html>
-<html lang="{{ lang }}" dir="{{ dir }}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ heading }}</title></head>
-<body><main>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ heading }}</title>{% include "../partials/foundation_head.html" %}</head>
+<body class="tk-console">{% include "../partials/foundation_chrome.html" %}<main id="main-content" class="tk-shell-main" tabindex="-1">
 <h1>{{ heading }}</h1>
 <noscript><p role="note">{{ guidance }}</p></noscript>
 <form method="post" action="/console/sign-in/totp">
@@ -10,8 +10,9 @@
   <input type="hidden" name="session" value="{{ session }}">
   <input type="hidden" name="epoch" value="{{ epoch }}">
   <input type="hidden" name="lang" value="{{ lang }}">
-  <label>Credential<input name="credential" required></label>
-  <label>Revision<input name="credential_revision" type="number" min="0" value="0" required></label>
+  <input type="hidden" name="theme" value="{{ theme }}">
+  <label>{{ "second-factor-credential-label"|fluent(lang) }}<input name="credential" required></label>
+  <label>{{ "second-factor-revision-label"|fluent(lang) }}<input name="credential_revision" type="number" min="0" value="0" required></label>
   <label>{{ code_label }}<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
   <button type="submit">{{ submit }}</button>
 </form>

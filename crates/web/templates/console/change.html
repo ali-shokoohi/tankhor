@@ -1,35 +1,37 @@
-<!DOCTYPE html>
+{% if !fragment %}<!DOCTYPE html>
 <html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ title }}</title>
-    <link rel="stylesheet" href="/static/console.css">
+    {% include "../partials/foundation_head.html" %}
 </head>
-<body class="console-shell">
-    <main class="console-main" id="main-content" data-viewport="{{ viewport }}">
+<body class="tk-console">
+    {% include "../partials/foundation_chrome.html" %}
+    {% endif %}<main class="tk-shell-main" id="main-content" data-viewport="{{ viewport }}" tabindex="-1">
         <header class="console-header">
             <h1>{{ heading }}</h1>
         </header>
         <section class="change-summary" aria-labelledby="change-summary-heading">
-            <h2 id="change-summary-heading">{{ subject_label }} (<code>{{ subject_key }}</code>)</h2>
+            <h2 id="change-summary-heading">{{ subject_label }} (<code dir="ltr">{{ subject_key }}</code>)</h2>
             <dl class="change-meta">
                 <dt>{{ change_id_label }}</dt>
-                <dd><code>{{ change_id }}</code></dd>
+                <dd><code dir="ltr">{{ change_id }}</code></dd>
                 <dt>{{ revision_label }}</dt>
-                <dd><code>{{ revision_id }}</code> (#{{ revision_number }})</dd>
+                <dd><code dir="ltr">{{ revision_id }}</code> (#{{ revision_number|digits(lang) }})</dd>
                 <dt>{{ baseline_label }}</dt>
-                <dd><code>{{ baseline_version }}</code></dd>
+                <dd><code dir="ltr">{{ baseline_version }}</code></dd>
                 <dt>{{ live_value_label }}</dt>
-                <dd><strong>{{ live_value }}</strong></dd>
+                <dd><strong>{{ live_value|digits(lang) }}</strong></dd>
                 <dt>{{ proposed_value_label }}</dt>
-                <dd><strong>{{ proposed_value }}</strong></dd>
+                <dd><strong>{{ proposed_value|digits(lang) }}</strong></dd>
             </dl>
         </section>
 
         <section class="change-viewport-controls">
             <form method="get" action="{{ detail_action }}" class="console-form">
                 <input type="hidden" name="lang" value="{{ lang }}">
+                <input type="hidden" name="theme" value="{{ theme }}">
                 <div class="form-field">
                     <label for="viewport-select">{{ viewport_label }}</label>
                     <select id="viewport-select" name="viewport">
@@ -49,6 +51,7 @@
             <form method="post" action="{{ preview_action }}" class="console-form" hx-post="{{ preview_action }}" hx-target="#main-content" hx-swap="outerHTML">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="lang" value="{{ lang }}">
+                <input type="hidden" name="theme" value="{{ theme }}">
                 <input type="hidden" name="revision" value="{{ submitted_revision }}">
                 <div class="form-field">
                     <label for="preview-viewport">{{ viewport_label }}</label>
@@ -63,6 +66,6 @@
 
         {% include "../partials/publication_status.html" %}
     </main>
-    <script src="/static/htmx.min.js" defer></script>
+{% if !fragment %}    <script src="/static/vendor/htmx.min.js" defer></script>
 </body>
-</html>
+</html>{% endif %}

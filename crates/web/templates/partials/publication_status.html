@@ -1,14 +1,14 @@
 <section class="change-publication" aria-label="{{ publish_label }}">
     {% if has_publication %}
     <article class="publication-status" data-publication-state="{{ publication_state }}">
-        <p><code>{{ publication_id }}</code></p>
-        <p>{{ publication_state }}</p>
+        <p><code dir="ltr">{{ publication_id }}</code></p>
+        <p><code dir="ltr">{{ publication_state }}</code></p>
         {% if !publication_reason.is_empty() %}
         <p role="alert" data-cancellation-reason="{{ publication_reason }}">{{ publication_reason_label }}</p>
         {% endif %}
         <dl>
-            <dt>scheduled_at</dt><dd><time>{{ scheduled_at }}</time></dd>
-            <dt>executed_at</dt><dd><time>{{ executed_at }}</time></dd>
+            <dt>{{ "publication-scheduled-label"|fluent(lang) }}</dt><dd><time dir="ltr">{{ scheduled_at }}</time></dd>
+            <dt>{{ "publication-actual-label"|fluent(lang) }}</dt><dd><time dir="ltr">{{ executed_at }}</time></dd>
         </dl>
     </article>
     {% endif %}

@@ -1,6 +1,7 @@
 //! Attributed publication history and historical-version rollback forms.
 use std::sync::Arc;
 
+use crate::filters;
 use admin::{
     application::{
         console_services::ConsoleServices,
@@ -19,7 +20,6 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use kernel::locale::Locale;
 use time::format_description::well_known::Rfc3339;
 
 use crate::{
@@ -41,6 +41,7 @@ struct PublicationsState {
 #[derive(Default, serde::Deserialize)]
 struct PublicationQuery {
     lang: Option<String>,
+    theme: Option<String>,
     subject: Option<String>,
 }
 
@@ -49,6 +50,7 @@ struct PublicationQuery {
 struct PublicationTemplate<'a> {
     lang: &'a str,
     dir: &'a str,
+    theme: &'a str,
     title: String,
     publication_id: String,
     state: &'a str,
@@ -71,6 +73,7 @@ struct PublicationTemplate<'a> {
 struct VersionTemplate<'a> {
     lang: &'a str,
     dir: &'a str,
+    theme: &'a str,
     title: String,
     version_id: String,
     subject: String,
@@ -112,7 +115,8 @@ async fn handle_publication(
     headers: HeaderMap,
     _csrf: Option<axum::Extension<CsrfContext>>,
 ) -> Response {
-    let locale = locale(query.lang.as_deref());
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
     let Some(actor) = extract_session_digest(&state.services, state.cookies, &headers).await else {
         return no_store((StatusCode::UNAUTHORIZED, Html(String::new())).into_response());
     };
@@ -151,6 +155,12 @@ async fn handle_publication(
     let template = PublicationTemplate {
         lang: locale.as_tag(),
         dir: locale.direction().as_str(),
+        theme: crate::presentation::resolve_stored_theme(
+            query.theme.as_deref(),
+            &headers,
+            state.cookies,
+        )
+        .as_str(),
         title: state
             .catalog
             .format(locale, "publication-detail-title", &[])
@@ -197,7 +207,8 @@ async fn handle_version(
     headers: HeaderMap,
     csrf: Option<axum::Extension<CsrfContext>>,
 ) -> Response {
-    let locale = locale(query.lang.as_deref());
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
     if extract_session_digest(&state.services, state.cookies, &headers)
         .await
         .is_none()
@@ -218,6 +229,12 @@ async fn handle_version(
     let template = VersionTemplate {
         lang: locale.as_tag(),
         dir: locale.direction().as_str(),
+        theme: crate::presentation::resolve_stored_theme(
+            query.theme.as_deref(),
+            &headers,
+            state.cookies,
+        )
+        .as_str(),
         title: state
             .catalog
             .format(locale, "version-detail-title", &[])
@@ -275,9 +292,4 @@ async fn handle_rollback(
         ),
         Err(_) => no_store(StatusCode::UNPROCESSABLE_ENTITY.into_response()),
     }
-}
-
-fn locale(tag: Option<&str>) -> Locale {
-    tag.and_then(|value| value.parse().ok())
-        .unwrap_or(Locale::Fa)
 }

@@ -5,8 +5,12 @@ pub mod console;
 pub mod design;
 pub mod i18n;
 pub mod middleware;
+pub mod preferences;
+pub mod presentation;
 pub mod security;
 pub mod shell;
+
+pub use presentation::filters;
 
 /// CSS custom properties generated at build time from `crates/web/design/tokens.toml`.
 pub const GENERATED_TOKENS_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/tokens.css"));

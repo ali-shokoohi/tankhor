@@ -1,5 +1,6 @@
 //! Protected enrollment choices and ceremonies; application services own every authorization decision.
 
+use crate::filters;
 use admin::{
     application::{
         enrollment::{
@@ -52,6 +53,7 @@ struct EnrollmentQuery {
     epoch: u64,
     purpose: String,
     lang: Option<String>,
+    theme: Option<String>,
 }
 
 #[derive(Template)]
@@ -59,6 +61,7 @@ struct EnrollmentQuery {
 struct EnrollmentView {
     lang: &'static str,
     dir: &'static str,
+    theme: &'static str,
     heading: String,
     guidance: String,
     passkey: String,
@@ -85,11 +88,7 @@ async fn handle_enrollment(
     csrf: Option<Extension<CsrfContext>>,
     Query(query): Query<EnrollmentQuery>,
 ) -> Response {
-    let locale = query
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(query.lang.as_deref(), &headers, cookies);
     let purpose = match query.purpose.as_str() {
         "addition" => EnrollmentPurpose::Addition,
         "recovery" => EnrollmentPurpose::Recovery,
@@ -148,6 +147,12 @@ async fn handle_enrollment(
             let template = EnrollmentView {
                 lang: locale.as_tag(),
                 dir: locale.direction().as_str(),
+                theme: crate::presentation::resolve_stored_theme(
+                    query.theme.as_deref(),
+                    &headers,
+                    cookies,
+                )
+                .as_str(),
                 heading: text("enrollment-heading"),
                 guidance: text("passkey-disabled-guidance"),
                 passkey: text("enrollment-passkey"),
@@ -189,6 +194,7 @@ struct ProofForm {
     purpose: String,
     csrf_token: String,
     lang: Option<String>,
+    theme: Option<String>,
 }
 
 #[derive(Template)]
@@ -196,6 +202,7 @@ struct ProofForm {
 struct EnrollmentPasskeyView {
     lang: &'static str,
     dir: &'static str,
+    theme: &'static str,
     heading: String,
     public_options: String,
     target: AdminId,
@@ -227,11 +234,7 @@ async fn handle_passkey_begin(
     csrf: Option<Extension<CsrfContext>>,
     Form(form): Form<ProofForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, cookies);
     if form.csrf_token.is_empty() {
         return enrollment_error(locale, StatusCode::FORBIDDEN);
     }
@@ -270,6 +273,12 @@ async fn handle_passkey_begin(
             let template = EnrollmentPasskeyView {
                 lang: locale.as_tag(),
                 dir: locale.direction().as_str(),
+                theme: crate::presentation::resolve_stored_theme(
+                    form.theme.as_deref(),
+                    &headers,
+                    cookies,
+                )
+                .as_str(),
                 heading: catalog
                     .format(locale, "passkey-heading", &[])
                     .unwrap_or_else(|_| "Passkey".to_owned()),
@@ -312,6 +321,7 @@ async fn handle_passkey_begin(
 struct TotpProvisioningView {
     lang: &'static str,
     dir: &'static str,
+    theme: &'static str,
     heading: String,
     provisioning: String,
     target: AdminId,
@@ -350,11 +360,7 @@ async fn handle_totp_begin(
     csrf: Option<Extension<CsrfContext>>,
     Form(form): Form<ProofForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, cookies);
     if form.csrf_token.is_empty() {
         return enrollment_error(locale, StatusCode::FORBIDDEN);
     }
@@ -395,6 +401,12 @@ async fn handle_totp_begin(
             let template = TotpProvisioningView {
                 lang: locale.as_tag(),
                 dir: locale.direction().as_str(),
+                theme: crate::presentation::resolve_stored_theme(
+                    form.theme.as_deref(),
+                    &headers,
+                    cookies,
+                )
+                .as_str(),
                 heading: catalog
                     .format(locale, "enrollment-totp", &[])
                     .unwrap_or_else(|_| "Authenticator".to_owned()),
@@ -465,11 +477,7 @@ async fn handle_passkey_finish(
     headers: HeaderMap,
     Form(form): Form<FinishPasskeyForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, cookies);
     if form.csrf_token.is_empty() {
         return enrollment_error(locale, StatusCode::FORBIDDEN);
     }
@@ -587,11 +595,7 @@ async fn handle_totp_finish(
     headers: HeaderMap,
     Form(form): Form<FinishTotpForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, cookies);
     if form.csrf_token.is_empty() {
         return enrollment_error(locale, StatusCode::FORBIDDEN);
     }

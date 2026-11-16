@@ -5,7 +5,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::Router;
 use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use kernel::locale::{Direction, Locale, Theme};
@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::GENERATED_TOKENS_CSS;
 use crate::i18n::{ConsoleCatalog, I18nError};
+use crate::security::CookieSecurityPolicy;
 
 /// Embedded logical-property console stylesheet.
 pub const CONSOLE_STYLESHEET: &str = include_str!("../static/console.css");
@@ -111,6 +112,9 @@ pub struct ShellView {
     theme_system: String,
     preferences_apply: String,
     csrf_token: String,
+    return_to: String,
+    carried_fields: Vec<(String, String)>,
+    status_is_alert: bool,
     sample_field: Option<FieldViewModel>,
 }
 
@@ -154,8 +158,32 @@ impl ShellView {
             theme_system: catalog.format(locale, "theme-system", &[])?,
             preferences_apply: catalog.format(locale, "preferences-apply", &[])?,
             csrf_token: csrf_token.to_owned(),
+            return_to: String::from("/console"),
+            carried_fields: Vec::new(),
+            status_is_alert: false,
             sample_field,
         })
+    }
+
+    /// Re-render the preference form with a return destination, safe carried fields and an
+    /// optional validation alert in place of the status copy.
+    #[must_use]
+    pub fn with_preference_context(
+        mut self,
+        return_to: &str,
+        carried: &crate::preferences::CarriedFormState,
+        alert: Option<String>,
+    ) -> Self {
+        return_to.clone_into(&mut self.return_to);
+        self.carried_fields = carried
+            .fields()
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        if let Some(message) = alert {
+            self.status_message = message;
+            self.status_is_alert = true;
+        }
+        self
     }
 
     /// Render the Askama layout to a full HTML document string.
@@ -178,7 +206,15 @@ struct ShellQuery {
 ///
 /// No placeholder protected management or sign-in routes are registered here.
 pub fn shell_router(catalog: ConsoleCatalog) -> Router {
-    let shared_catalog = Arc::new(catalog);
+    shell_router_with_cookies(catalog, CookieSecurityPolicy::production())
+}
+
+/// Same as [`shell_router`], reading the stored presentation preference with the given policy.
+pub fn shell_router_with_cookies(catalog: ConsoleCatalog, cookies: CookieSecurityPolicy) -> Router {
+    let shared_catalog = ShellState {
+        catalog: Arc::new(catalog),
+        cookies,
+    };
     Router::new()
         .route("/console", get(handle_console_shell))
         .route("/static/tokens.css", get(handle_tokens_css))
@@ -193,23 +229,24 @@ pub fn shell_router(catalog: ConsoleCatalog) -> Router {
         .with_state(shared_catalog)
 }
 
+#[derive(Clone)]
+struct ShellState {
+    catalog: Arc<ConsoleCatalog>,
+    cookies: CookieSecurityPolicy,
+}
+
 async fn handle_console_shell(
-    State(catalog): State<Arc<ConsoleCatalog>>,
+    State(state): State<ShellState>,
+    headers: HeaderMap,
     Query(query): Query<ShellQuery>,
 ) -> Response {
-    let locale = query
-        .lang
-        .as_deref()
-        .and_then(|v| v.parse::<Locale>().ok())
-        .unwrap_or_default();
-    let theme = query
-        .theme
-        .as_deref()
-        .and_then(|v| v.parse::<Theme>().ok())
-        .unwrap_or_default();
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
+    let theme =
+        crate::presentation::resolve_stored_theme(query.theme.as_deref(), &headers, state.cookies);
 
     let prefs = ShellPreferences::new(locale, theme);
-    match ShellView::foundation(&catalog, prefs, "", None)
+    match ShellView::foundation(&state.catalog, prefs, "", None)
         .ok()
         .and_then(|view| view.render_html().ok())
     {

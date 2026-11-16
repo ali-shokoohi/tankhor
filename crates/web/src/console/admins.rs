@@ -1,5 +1,6 @@
 //! Current administrator management views; all authority is checked by application services.
 
+use crate::filters;
 use admin::{
     application::{
         invite_admin::{InviteAdmin, InviteAdminInput},
@@ -38,6 +39,7 @@ struct AdminState {
 #[derive(Debug, Deserialize)]
 struct ListQuery {
     lang: Option<String>,
+    theme: Option<String>,
     cursor: Option<String>,
     limit: Option<u16>,
 }
@@ -47,6 +49,7 @@ struct ListQuery {
 struct AdminsView {
     lang: &'static str,
     dir: &'static str,
+    theme: &'static str,
     heading: String,
     empty: String,
     invite_phone: String,
@@ -68,11 +71,8 @@ async fn handle_admin_list(
     csrf: Option<Extension<CsrfContext>>,
     Query(query): Query<ListQuery>,
 ) -> Response {
-    let locale = query
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
     let result = async {
         let token = cookie(
             &headers,
@@ -115,6 +115,12 @@ async fn handle_admin_list(
                     AdminsView {
                         lang: locale.as_tag(),
                         dir: locale.direction().as_str(),
+                        theme: crate::presentation::resolve_stored_theme(
+                            query.theme.as_deref(),
+                            &headers,
+                            state.cookies,
+                        )
+                        .as_str(),
                         heading,
                         empty,
                         invite_phone,
@@ -175,11 +181,7 @@ async fn handle_admin_invite(
     headers: HeaderMap,
     Form(form): Form<InviteForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, state.cookies);
     if form.csrf_token.is_empty() {
         return localized_error(locale, StatusCode::FORBIDDEN);
     }
@@ -263,11 +265,7 @@ async fn handle_admin_recover(
     headers: HeaderMap,
     Form(form): Form<RecoverForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, state.cookies);
     if form.csrf_token.is_empty() {
         return localized_error(locale, StatusCode::FORBIDDEN);
     }

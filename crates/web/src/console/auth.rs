@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 const PASSKEY_BRIDGE_JS: &str = include_str!("../../static/passkey.js");
 
+use crate::filters;
 use admin::application::passkey::{
     BeginPasskey, BeginPasskeyInput, FinishPasskey, FinishPasskeyInput,
 };
@@ -45,6 +46,7 @@ struct SignInState {
 #[derive(Debug, Default, Deserialize)]
 pub struct SignInQuery {
     lang: Option<String>,
+    theme: Option<String>,
     #[serde(rename = "return")]
     return_target: Option<String>,
 }
@@ -54,6 +56,7 @@ pub struct SignInQuery {
 struct SignInView {
     lang: &'static str,
     dir: &'static str,
+    theme: &'static str,
     title: String,
     heading: String,
     introduction: String,
@@ -67,12 +70,14 @@ impl SignInView {
     fn new(
         catalog: &ConsoleCatalog,
         locale: Locale,
+        theme: kernel::locale::Theme,
         csrf: String,
         return_target: String,
     ) -> Result<Self, I18nError> {
         Ok(Self {
             lang: locale.as_tag(),
             dir: locale.direction().as_str(),
+            theme: theme.as_str(),
             title: catalog.format(locale, "sign-in-title", &[])?,
             heading: catalog.format(locale, "sign-in-heading", &[])?,
             introduction: catalog.format(locale, "sign-in-introduction", &[])?,
@@ -101,13 +106,11 @@ pub fn sign_in_router(
 
 async fn handle_sign_in(
     State(state): State<SignInState>,
+    headers: HeaderMap,
     Query(query): Query<SignInQuery>,
 ) -> Response {
-    let locale = query
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
     let return_target = safe_return_target(query.return_target.as_deref());
     let result = async {
         let browser = state
@@ -122,7 +125,18 @@ async fn handle_sign_in(
         let csrf = String::from_utf8(form.csrf.expose().to_vec()).map_err(|_| {
             kernel::error::DomainError::validation(kernel::error::ErrorCode::InvalidValue)
         })?;
-        let view = SignInView::new(&state.catalog, locale, csrf, return_target).map_err(|_| {
+        let view = SignInView::new(
+            &state.catalog,
+            locale,
+            crate::presentation::resolve_stored_theme(
+                query.theme.as_deref(),
+                &headers,
+                state.cookies,
+            ),
+            csrf,
+            return_target,
+        )
+        .map_err(|_| {
             kernel::error::DomainError::validation(kernel::error::ErrorCode::InvalidValue)
         })?;
         let html = view.render().map_err(|_| {
@@ -215,11 +229,7 @@ async fn handle_request_code(
     Form(form): Form<RequestCodeForm>,
 ) -> Response {
     // The CSRF middleware validates this field before rebuilding the bounded body.
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, state.cookies);
     if form.csrf_token.is_empty() {
         return localized_form_error(locale, StatusCode::FORBIDDEN);
     }
@@ -314,11 +324,7 @@ async fn handle_verify_code(
     headers: HeaderMap,
     Form(form): Form<VerifyCodeForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, state.cookies);
     if form.csrf_token.is_empty() {
         return localized_form_error(locale, StatusCode::FORBIDDEN);
     }
@@ -388,6 +394,7 @@ struct PasskeyBeginForm {
     epoch: u64,
     csrf_token: String,
     lang: Option<String>,
+    theme: Option<String>,
 }
 
 #[derive(Template)]
@@ -395,6 +402,7 @@ struct PasskeyBeginForm {
 struct PasskeyView {
     lang: &'static str,
     dir: &'static str,
+    theme: &'static str,
     heading: String,
     public_options: String,
     credential: String,
@@ -425,11 +433,7 @@ async fn handle_passkey_begin(
     headers: HeaderMap,
     Form(form): Form<PasskeyBeginForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, state.cookies);
     if form.csrf_token.is_empty() {
         return localized_form_error(locale, StatusCode::FORBIDDEN);
     }
@@ -492,6 +496,12 @@ async fn handle_passkey_begin(
             let view = PasskeyView {
                 lang: locale.as_tag(),
                 dir: locale.direction().as_str(),
+                theme: crate::presentation::resolve_stored_theme(
+                    form.theme.as_deref(),
+                    &headers,
+                    state.cookies,
+                )
+                .as_str(),
                 heading: catalog
                     .format(locale, "passkey-heading", &[])
                     .unwrap_or_else(|_| "Passkey verification".to_owned()),
@@ -560,11 +570,7 @@ async fn handle_passkey_finish(
     headers: HeaderMap,
     Form(form): Form<PasskeyFinishForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, state.cookies);
     if form.csrf_token.is_empty() {
         return localized_form_error(locale, StatusCode::FORBIDDEN);
     }
@@ -645,6 +651,7 @@ struct SecondFactorQuery {
     session: kernel::ids::SessionId,
     epoch: u64,
     lang: Option<String>,
+    theme: Option<String>,
 }
 
 #[derive(Template)]
@@ -652,6 +659,7 @@ struct SecondFactorQuery {
 struct SecondFactorView {
     lang: &'static str,
     dir: &'static str,
+    theme: &'static str,
     heading: String,
     code_label: String,
     submit: String,
@@ -683,11 +691,8 @@ async fn handle_second_factor(
     csrf: Option<Extension<crate::security::CsrfContext>>,
     Query(query): Query<SecondFactorQuery>,
 ) -> Response {
-    let locale = query
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
     let result = async {
         capability_digest(
             &state.services,
@@ -722,6 +727,12 @@ async fn handle_second_factor(
     let view = SecondFactorView {
         lang: locale.as_tag(),
         dir: locale.direction().as_str(),
+        theme: crate::presentation::resolve_stored_theme(
+            query.theme.as_deref(),
+            &headers,
+            state.cookies,
+        )
+        .as_str(),
         heading: text("second-factor-heading"),
         code_label: text("verify-code-label"),
         submit: text("second-factor-submit"),
@@ -776,11 +787,7 @@ async fn handle_totp(
     headers: HeaderMap,
     Form(form): Form<TotpForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, state.cookies);
     if form.csrf_token.is_empty() {
         return localized_form_error(locale, StatusCode::FORBIDDEN);
     }
@@ -942,11 +949,7 @@ async fn handle_sign_out(
     headers: HeaderMap,
     Form(form): Form<SignOutForm>,
 ) -> Response {
-    let locale = form
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale = crate::presentation::resolve_locale(form.lang.as_deref(), &headers, cookies);
     if form.csrf_token.is_empty() {
         return localized_form_error(locale, StatusCode::FORBIDDEN);
     }

@@ -2,18 +2,18 @@
     <h2 id="change-impact-heading">{{ impact_heading }}</h2>
     {% if has_preview %}
     <dl class="change-impact-details">
-        <dt>Preview ID</dt>
-        <dd><code>{{ preview_id }}</code></dd>
-        <dt>Effect rule</dt>
-        <dd><code>{{ effect_rule }}</code></dd>
+        <dt>{{ "preview-id-label"|fluent(lang) }}</dt>
+        <dd><code dir="ltr">{{ preview_id }}</code></dd>
+        <dt>{{ "preview-effect-rule-label"|fluent(lang) }}</dt>
+        <dd><code dir="ltr">{{ effect_rule }}</code></dd>
     </dl>
     <p class="change-impact-explanation">{{ impact_explanation }}</p>
     {% if is_lifetime %}
     <dl class="change-lifetime-counts">
-        <dt>{{ changed_count_label }} (<code>changed_count</code>)</dt>
-        <dd>{{ changed_count_display }}</dd>
-        <dt>{{ already_due_count_label }} (<code>already_due_count</code>)</dt>
-        <dd>{{ already_due_count_display }}</dd>
+        <dt>{{ changed_count_label }} (<code dir="ltr">changed_count</code>)</dt>
+        <dd>{{ changed_count_display|digits(lang) }}</dd>
+        <dt>{{ already_due_count_label }} (<code dir="ltr">already_due_count</code>)</dt>
+        <dd>{{ already_due_count_display|digits(lang) }}</dd>
     </dl>
     {% endif %}
     {% else %}

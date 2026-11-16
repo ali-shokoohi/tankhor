@@ -3,6 +3,7 @@
 
 use std::{str::FromStr, sync::Arc};
 
+use crate::filters;
 use admin::{
     application::{
         console_services::ConsoleServices,
@@ -54,6 +55,7 @@ struct SettingsState {
 #[derive(Deserialize, Default)]
 struct LocaleQuery {
     lang: Option<String>,
+    theme: Option<String>,
 }
 
 #[derive(Clone)]
@@ -85,6 +87,7 @@ struct SettingHistoryRowView {
 struct SettingsListTemplate {
     lang: String,
     dir: String,
+    theme: String,
     heading: String,
     rows: Vec<SettingRowView>,
 }
@@ -94,6 +97,7 @@ struct SettingsListTemplate {
 struct SettingDetailTemplate {
     lang: String,
     dir: String,
+    theme: String,
     heading: String,
     key: String,
     label: String,
@@ -197,7 +201,8 @@ async fn get_settings(
     headers: HeaderMap,
     Query(query): Query<LocaleQuery>,
 ) -> Response {
-    let locale = parse_locale(query.lang.as_deref());
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
     let Some(actor) = session_digest(&state, &headers).await else {
         return no_store(StatusCode::UNAUTHORIZED.into_response());
     };
@@ -226,6 +231,13 @@ async fn get_settings(
     let html = SettingsListTemplate {
         lang: locale.as_tag().to_owned(),
         dir: locale.direction().as_str().to_owned(),
+        theme: crate::presentation::resolve_stored_theme(
+            query.theme.as_deref(),
+            &headers,
+            state.cookies,
+        )
+        .as_str()
+        .to_owned(),
         heading: msg(&state.catalog, locale, "settings-heading"),
         rows,
     }
@@ -241,7 +253,10 @@ async fn get_setting(
     csrf_ext: Option<Extension<CsrfContext>>,
     Query(query): Query<LocaleQuery>,
 ) -> Response {
-    let locale = parse_locale(query.lang.as_deref());
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
+    let theme =
+        crate::presentation::resolve_stored_theme(query.theme.as_deref(), &headers, state.cookies);
     let Some(actor) = session_digest(&state, &headers).await else {
         return no_store(StatusCode::UNAUTHORIZED.into_response());
     };
@@ -267,6 +282,7 @@ async fn get_setting(
             let html = render_setting_detail(
                 &state.catalog,
                 locale,
+                theme,
                 &summary,
                 csrf,
                 DraftFormPreserve {
@@ -297,6 +313,7 @@ async fn get_setting(
 #[derive(Default)]
 struct ParsedDraftForm {
     lang: Option<String>,
+    theme: Option<String>,
     change: Option<String>,
     expected_head: Option<String>,
     value: Option<String>,
@@ -329,7 +346,16 @@ async fn post_setting_draft(
     body: Bytes,
 ) -> Response {
     let form = parse_draft_form(&body);
-    let locale = parse_locale(form.lang.as_deref().or(query.lang.as_deref()));
+    let locale = crate::presentation::resolve_locale(
+        form.lang.as_deref().or(query.lang.as_deref()),
+        &headers,
+        state.cookies,
+    );
+    let theme = crate::presentation::resolve_stored_theme(
+        form.theme.as_deref().or(query.theme.as_deref()),
+        &headers,
+        state.cookies,
+    );
     let Some(actor) = session_digest(&state, &headers).await else {
         return no_store(StatusCode::UNAUTHORIZED.into_response());
     };
@@ -372,6 +398,7 @@ async fn post_setting_draft(
         return render_error_response(
             &state.catalog,
             locale,
+            theme,
             &summary,
             csrf,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -395,6 +422,7 @@ async fn post_setting_draft(
         return render_error_response(
             &state.catalog,
             locale,
+            theme,
             &summary,
             csrf,
             StatusCode::CONFLICT,
@@ -421,6 +449,7 @@ async fn post_setting_draft(
         return render_error_response(
             &state.catalog,
             locale,
+            theme,
             &summary,
             csrf,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -445,6 +474,7 @@ async fn post_setting_draft(
         return render_error_response(
             &state.catalog,
             locale,
+            theme,
             &summary,
             csrf,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -498,6 +528,7 @@ async fn post_setting_draft(
         Err(err) if err.code() == ErrorCode::StaleRevision => render_error_response(
             &state.catalog,
             locale,
+            theme,
             &summary,
             csrf,
             StatusCode::CONFLICT,
@@ -535,6 +566,7 @@ async fn post_setting_draft(
             render_error_response(
                 &state.catalog,
                 locale,
+                theme,
                 &summary,
                 csrf,
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -562,18 +594,20 @@ async fn post_setting_draft(
 fn render_error_response(
     catalog: &ConsoleCatalog,
     locale: Locale,
+    theme: kernel::locale::Theme,
     summary: &SettingSummary,
     csrf: Option<String>,
     status: StatusCode,
     preserve: DraftFormPreserve,
 ) -> Response {
-    let html = render_setting_detail(catalog, locale, summary, csrf, preserve);
+    let html = render_setting_detail(catalog, locale, theme, summary, csrf, preserve);
     no_store((status, Html(html)).into_response())
 }
 
 fn render_setting_detail(
     catalog: &ConsoleCatalog,
     locale: Locale,
+    theme: kernel::locale::Theme,
     summary: &SettingSummary,
     csrf: Option<String>,
     preserve: DraftFormPreserve,
@@ -586,6 +620,7 @@ fn render_setting_detail(
     SettingDetailTemplate {
         lang: locale.as_tag().to_owned(),
         dir: locale.direction().as_str().to_owned(),
+        theme: theme.as_str().to_owned(),
         heading: msg(catalog, locale, "setting-detail-heading"),
         key: summary.key.as_str().to_owned(),
         label: msg(catalog, locale, &summary.label_key),
@@ -854,6 +889,7 @@ fn parse_draft_form(body: &Bytes) -> ParsedDraftForm {
         };
         match key.as_str() {
             "lang" => parsed.lang = Some(value),
+            "theme" => parsed.theme = Some(value),
             "change" => parsed.change = Some(value),
             "expected_head" => parsed.expected_head = Some(value),
             "value" => parsed.value = Some(value),
@@ -902,11 +938,6 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
-}
-
-fn parse_locale(lang: Option<&str>) -> Locale {
-    lang.and_then(|value| Locale::from_str(value).ok())
-        .unwrap_or_default()
 }
 
 fn msg(catalog: &ConsoleCatalog, locale: Locale, key: &str) -> String {

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::filters;
 use admin::{
     application::search_audit::{AuditSummary, SearchAudit, SearchAuditInput},
     domain::{
@@ -38,6 +39,7 @@ struct AuditState {
 #[derive(Debug, Default, Deserialize)]
 struct AuditQuery {
     lang: Option<String>,
+    theme: Option<String>,
     actor: Option<String>,
     action: Option<String>,
     subject: Option<String>,
@@ -63,6 +65,7 @@ struct AuditRow {
 struct AuditView {
     lang: &'static str,
     dir: &'static str,
+    theme: &'static str,
     heading: String,
     empty: String,
     actor_label: String,
@@ -103,11 +106,8 @@ async fn handle_audit_search(
     headers: HeaderMap,
     Query(query): Query<AuditQuery>,
 ) -> Response {
-    let locale: Locale = query
-        .lang
-        .as_deref()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+    let locale: Locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
     let result = async {
         let token = cookie(
             &headers,
@@ -152,6 +152,12 @@ async fn handle_audit_search(
                 AuditView {
                     lang: locale.as_tag(),
                     dir: locale.direction().as_str(),
+                    theme: crate::presentation::resolve_stored_theme(
+                        query.theme.as_deref(),
+                        &headers,
+                        state.cookies,
+                    )
+                    .as_str(),
                     heading: message(&state.catalog, locale, "audit-heading")?,
                     empty: message(&state.catalog, locale, "audit-empty")?,
                     actor_label: message(&state.catalog, locale, "audit-actor-label")?,

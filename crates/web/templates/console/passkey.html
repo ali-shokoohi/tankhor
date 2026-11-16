@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="{{ lang }}" dir="{{ dir }}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ heading }}</title></head>
-<body><main>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ heading }}</title>{% include "../partials/foundation_head.html" %}</head>
+<body class="tk-console">{% include "../partials/foundation_chrome.html" %}<main id="main-content" class="tk-shell-main" tabindex="-1">
 <h1>{{ heading }}</h1>
-<output id="passkey-options">{{ public_options }}</output>
+<output id="passkey-options" dir="ltr">{{ public_options }}</output>
 <p id="passkey-status" role="status" aria-live="polite"></p>
 <form method="post" action="/console/sign-in/passkey/finish">
   <input type="hidden" name="credential" value="{{ credential }}">
@@ -13,6 +13,7 @@
   <input type="hidden" name="credential_revision" value="{{ credential_revision }}">
   <input type="hidden" name="csrf_token" value="{{ csrf }}">
   <input type="hidden" name="lang" value="{{ lang }}">
+  <input type="hidden" name="theme" value="{{ theme }}">
   <input type="hidden" name="response" value="">
   <button type="submit">{{ heading }}</button>
 </form>

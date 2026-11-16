@@ -1,8 +1,8 @@
 {% if entries.is_empty() %}<p>{{ empty }}</p>{% else %}
 <table>
-<thead><tr><th>ID</th><th>{{ actor_label }}</th><th>{{ action_label }}</th><th>{{ subject_label }}</th><th>{{ from_label }}</th><th>Reason</th><th>Metadata</th></tr></thead>
+<thead><tr><th>{{ "audit-id-label"|fluent(lang) }}</th><th>{{ actor_label }}</th><th>{{ action_label }}</th><th>{{ subject_label }}</th><th>{{ from_label }}</th><th>{{ "audit-reason-label"|fluent(lang) }}</th><th>{{ "audit-metadata-label"|fluent(lang) }}</th></tr></thead>
 <tbody>{% for entry in entries %}
-<tr><td><code>{{ entry.id }}</code></td><td><code>{{ entry.actor }}</code></td><td>{{ entry.action }}</td><td><code>{{ entry.subject }}</code></td><td><time>{{ entry.occurred_at }}</time></td><td>{{ entry.reason }}</td><td><code>{{ entry.metadata }}</code></td></tr>
+<tr><td><code dir="ltr">{{ entry.id }}</code></td><td><code dir="ltr">{{ entry.actor }}</code></td><td><code dir="ltr">{{ entry.action }}</code></td><td><code dir="ltr">{{ entry.subject }}</code></td><td><time dir="ltr">{{ entry.occurred_at }}</time></td><td><code dir="ltr">{{ entry.reason }}</code></td><td><code dir="ltr">{{ entry.metadata }}</code></td></tr>
 {% endfor %}</tbody>
 </table>
 {% endif %}

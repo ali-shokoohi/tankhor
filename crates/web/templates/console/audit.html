@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="{{ lang }}" dir="{{ dir }}">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ heading }}</title></head>
-<body><main>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ heading }}</title>{% include "../partials/foundation_head.html" %}</head>
+<body class="tk-console">{% include "../partials/foundation_chrome.html" %}<main id="main-content" class="tk-shell-main" tabindex="-1">
 <h1>{{ heading }}</h1>
 <form method="get" action="/console/audit">
   <input type="hidden" name="lang" value="{{ lang }}">
+  <input type="hidden" name="theme" value="{{ theme }}">
   <label>{{ actor_label }}<input name="actor" value="{{ actor }}" autocomplete="off"></label>
   <label>{{ action_label }}<input name="action" value="{{ action }}" autocomplete="off"></label>
   <label>{{ subject_label }}<input name="subject" value="{{ subject }}" autocomplete="off"></label>

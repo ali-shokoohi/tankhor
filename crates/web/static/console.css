@@ -30,6 +30,21 @@ body.tk-console {
   color: var(--tk-color-text-primary);
 }
 
+:is(a, button, input, select, textarea, summary, [role="button"]) {
+  min-block-size: var(--tk-target-touch-min);
+  min-inline-size: var(--tk-target-touch-min);
+}
+
+:is(a, button, summary, [role="button"]) {
+  display: inline-flex;
+  align-items: center;
+}
+
+:is(a, button, input, select, textarea, summary, [role="button"]):focus-visible {
+  outline: 2px solid var(--tk-color-border-control);
+  outline-offset: 2px;
+}
+
 .tk-skip-link {
   position: absolute;
   inset-block-start: var(--tk-space-8);
@@ -208,9 +223,8 @@ body.tk-console {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }

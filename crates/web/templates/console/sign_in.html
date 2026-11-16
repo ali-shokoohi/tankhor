@@ -1,14 +1,14 @@
 <!doctype html>
-<html lang="{{ lang }}" dir="{{ dir }}">
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }}</title>
-  <link rel="stylesheet" href="/static/tokens.css">
-  <link rel="stylesheet" href="/static/console.css">
+  {% include "../partials/foundation_head.html" %}
   <script src="/static/vendor/htmx.min.js" defer></script>
 </head>
 <body class="tk-console">
+{% include "../partials/foundation_chrome.html" %}
 <main id="main-content" class="tk-shell-main" tabindex="-1">
   <section class="tk-panel">
     <h1>{{ heading }}</h1>
@@ -16,6 +16,8 @@
     <form method="post" action="/console/sign-in/request-code">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       <input type="hidden" name="return" value="{{ return_target }}">
+      <input type="hidden" name="lang" value="{{ lang }}">
+      <input type="hidden" name="theme" value="{{ theme }}">
       <label for="sign-in-phone">{{ phone_label }}</label>
       <input id="sign-in-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" required>
       <button type="submit">{{ submit }}</button>

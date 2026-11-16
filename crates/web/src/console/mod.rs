@@ -10,6 +10,7 @@ pub mod auth;
 pub mod changes;
 pub mod enrollment;
 pub mod guard;
+pub mod preferences;
 pub mod publications;
 pub mod settings;
 

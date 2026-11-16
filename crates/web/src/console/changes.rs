@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::filters;
 use admin::{
     application::{
         approve::{Approve, ApproveInput},
@@ -37,7 +38,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Extension, Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware,
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -72,6 +73,7 @@ struct ChangeQuery {
 
 #[derive(Template)]
 #[template(path = "console/change.html")]
+#[allow(clippy::struct_excessive_bools)]
 struct ChangePageTemplate<'a> {
     lang: &'a str,
     dir: &'a str,
@@ -130,6 +132,7 @@ struct ChangePageTemplate<'a> {
     scheduled_at: String,
     executed_at: String,
     reschedule_label: String,
+    fragment: bool,
 }
 
 /// Builds the `GET /console/changes/{id}` router.
@@ -220,8 +223,10 @@ async fn handle_get_change(
     headers: HeaderMap,
     csrf: Option<Extension<CsrfContext>>,
 ) -> Response {
-    let locale = resolve_locale(query.lang.as_deref(), &headers);
-    let theme = resolve_theme(query.theme.as_deref());
+    let locale = resolve_locale(query.lang.as_deref(), &headers, state.cookies);
+    let theme =
+        crate::presentation::resolve_stored_theme(query.theme.as_deref(), &headers, state.cookies)
+            .as_str();
     let viewport = resolve_viewport(query.viewport.as_deref());
     let Some(actor) = extract_session_digest(&state.services, state.cookies, &headers).await else {
         return no_store((StatusCode::UNAUTHORIZED, Html(String::new())).into_response());
@@ -278,6 +283,7 @@ async fn handle_get_change(
                 None,
                 String::new(),
                 publication.as_ref(),
+                is_htmx_request(&headers),
             )
         }
         Err(error) => map_change_error(error),
@@ -431,8 +437,10 @@ async fn handle_preview(
     };
     let fields = parse_form_fields(&body);
     let form_lang = first_field(&fields, "lang").or(query.lang.as_deref());
-    let locale = resolve_locale(form_lang, &headers);
-    let theme = resolve_theme(query.theme.as_deref());
+    let locale = resolve_locale(form_lang, &headers, state.cookies);
+    let theme =
+        crate::presentation::resolve_stored_theme(query.theme.as_deref(), &headers, state.cookies)
+            .as_str();
     let viewport = resolve_viewport(first_field(&fields, "viewport").or(query.viewport.as_deref()));
     let submitted_revision = first_field(&fields, "revision")
         .unwrap_or_default()
@@ -513,6 +521,7 @@ async fn handle_preview(
                 None,
                 String::new(),
                 None,
+                is_htmx_request(&headers),
             )
         }
         Err(error)
@@ -536,6 +545,7 @@ async fn handle_preview(
                 Some(submitted_revision),
                 conflict_msg,
                 None,
+                is_htmx_request(&headers),
             )
         }
         Err(error) => map_change_error(error),
@@ -555,6 +565,7 @@ fn render_change_page(
     preserved_revision: Option<String>,
     conflict_error: String,
     publication: Option<&PublicationRequest>,
+    fragment: bool,
 ) -> Response {
     let (subject_key, subject_label_key) = match details.subject {
         ChangeSubject::Setting(key) => (
@@ -737,8 +748,20 @@ fn render_change_page(
         reschedule_label: catalog
             .format(locale, "publication-reschedule-submit", &[])
             .unwrap_or_default(),
+        fragment,
     };
-    render_html(status, &template)
+    let mut response = render_html(status, &template);
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("HX-Request"));
+    response
+}
+
+fn is_htmx_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("hx-request")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 fn format_preview_summary(
@@ -899,11 +922,16 @@ fn format_change_value(value: ChangeValue) -> String {
     }
 }
 
-fn resolve_locale(lang_param: Option<&str>, headers: &HeaderMap) -> Locale {
-    if let Some(tag) = lang_param
-        && let Ok(locale) = tag.parse::<Locale>()
-    {
+fn resolve_locale(
+    lang_param: Option<&str>,
+    headers: &HeaderMap,
+    cookies: CookieSecurityPolicy,
+) -> Locale {
+    if let Some(locale) = lang_param.and_then(|tag| tag.parse::<Locale>().ok()) {
         return locale;
+    }
+    if let Some(stored) = super::preferences::stored_preferences(headers, cookies) {
+        return stored.locale();
     }
     if let Some(accept) = headers
         .get(header::ACCEPT_LANGUAGE)
@@ -917,14 +945,6 @@ fn resolve_locale(lang_param: Option<&str>, headers: &HeaderMap) -> Locale {
         }
     }
     Locale::Fa
-}
-
-fn resolve_theme(theme: Option<&str>) -> &'static str {
-    match theme {
-        Some("dark") => "dark",
-        Some("system") => "system",
-        _ => "light",
-    }
 }
 
 fn resolve_viewport(viewport: Option<&str>) -> &'static str {

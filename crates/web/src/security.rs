@@ -160,6 +160,8 @@ pub enum CookieKind {
     TotpCeremony,
     /// Full verified two-factor administrator session cookie.
     AdminSession,
+    /// Non-authoritative presentation preference (`<locale>-<theme>`), never a credential.
+    Preference,
 }
 
 impl CookieKind {
@@ -172,11 +174,13 @@ impl CookieKind {
             (Self::PasskeyCeremony, true) => "__Host-tankhor_admin_passkey",
             (Self::TotpCeremony, true) => "__Host-tankhor_admin_totp",
             (Self::AdminSession, true) => "__Host-tankhor_admin_session",
+            (Self::Preference, true) => "__Host-tankhor_console_preference",
             (Self::PrimaryCeremony, false) => "tankhor_dev_admin_ceremony",
             (Self::PrimaryProof, false) => "tankhor_dev_admin_proof",
             (Self::PasskeyCeremony, false) => "tankhor_dev_admin_passkey",
             (Self::TotpCeremony, false) => "tankhor_dev_admin_totp",
             (Self::AdminSession, false) => "tankhor_dev_admin_session",
+            (Self::Preference, false) => "tankhor_dev_console_preference",
         }
     }
 }
