@@ -1,0 +1,42 @@
+<li class="tk-flag-row" data-flag-key="{{ row.key }}" data-flag-state="{{ row.state }}">
+  <h2 class="tk-flag-name">{{ row.label }}</h2>
+  <code class="tk-setting-key" dir="ltr">{{ row.key }}</code>
+  <p class="tk-flag-description">{{ row.description }}</p>
+  <dl class="tk-flag-metadata">
+    <dt>{{ "flag-state-label"|fluent(lang) }}</dt>
+    <dd class="tk-flag-state">{{ row.state_label }}</dd>
+    <dt>{{ "version-label"|fluent(lang) }}</dt>
+    <dd><code dir="ltr">{{ row.live_version }}</code></dd>
+    <dt>{{ row.health_label }}</dt>
+    <dd class="tk-flag-health" data-flag-readiness="not_delivered">{{ row.health }}</dd>
+    <dt>{{ row.result_label }}</dt>
+    <dd class="tk-flag-result">{{ row.result }}</dd>
+    <dt>{{ row.impact_label }}</dt>
+    <dd class="tk-flag-impact">{{ row.impact }}</dd>
+  </dl>
+  <p class="tk-flag-blocked" role="note">{{ row.blocked }}</p>
+  <form method="post" action="/console/flags/{{ row.key }}/drafts">
+    {% match csrf %}
+    {% when Some with (token) %}
+    <input type="hidden" name="csrf_token" value="{{ token }}">
+    {% when None %}
+    {% endmatch %}
+    <input type="hidden" name="lang" value="{{ lang }}">
+    <input type="hidden" name="theme" value="{{ theme }}">
+    <input type="hidden" name="value" value="true">
+    <button type="submit">{{ draft_submit }}</button>
+  </form>
+  <section aria-label="{{ row.history_heading }}">
+    <h3>{{ row.history_heading }}</h3>
+    <ul class="tk-flag-history">
+      {% for entry in row.history %}
+      <li>
+        <code dir="ltr">{{ entry.version }}</code>
+        <span class="tk-history-value">{{ entry.state }}</span>
+        <code class="tk-history-actor" dir="ltr">{{ entry.actor }}</code>
+        <time dir="ltr">{{ entry.effective_at }}</time>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+</li>

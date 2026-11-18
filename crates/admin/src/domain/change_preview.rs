@@ -239,6 +239,21 @@ impl PreviewReport {
     pub const fn readiness(&self) -> Option<ReadinessStatus> {
         self.readiness
     }
+
+    /// Same exact change identity and same canonical impact/readiness evidence.
+    #[must_use]
+    pub fn matches_review(&self, current: &Self) -> bool {
+        self.change_id == current.change_id
+            && self.revision_id == current.revision_id
+            && self.subject == current.subject
+            && self.baseline_version == current.baseline_version
+            && self.digest == current.digest
+            && self.provenance.policy() == current.provenance.policy()
+            && self.provenance.source() == current.provenance.source()
+            && self.effect_rule == current.effect_rule
+            && self.evidence == current.evidence
+            && self.readiness == current.readiness
+    }
 }
 
 #[cfg(test)]

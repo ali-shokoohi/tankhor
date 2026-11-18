@@ -27,6 +27,7 @@ mod change;
 mod fixture;
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn preview_reads_exact_revision_assesses_once_and_never_executes_effects() {
     let store = StoreId::new();
     let mut uow = MockUnitOfWork::new();
@@ -117,6 +118,7 @@ async fn preview_reads_exact_revision_assesses_once_and_never_executes_effects()
         audit: &audit,
         clock: &clock,
         ids: &ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     }
     .execute(PreviewInput {
         actor: fixture::digest(),
@@ -207,6 +209,7 @@ async fn audit_preview_has_complete_safe_fields_once() {
             audit: &audit,
             clock: &clock,
             ids: &ids,
+            capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
         }
         .execute(PreviewInput {
             actor: fixture::digest(),

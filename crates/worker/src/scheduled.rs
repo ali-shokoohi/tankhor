@@ -10,6 +10,7 @@ pub struct ScheduledWorker<'a> {
 }
 
 impl<'a> ScheduledWorker<'a> {
+    #[must_use]
     pub fn new(service: Box<ScheduledPublish<'a>>) -> Self {
         Self { service }
     }
@@ -20,23 +21,24 @@ impl<'a> ScheduledWorker<'a> {
     /// Completed and cancelled publications are excluded from due selection.
     /// Each publication is delegated to the `ScheduledPublish` service which
     /// handles idempotency, security epoch revalidation, and exactly-once semantics.
+    ///
+    /// # Errors
+    /// Propagates errors from due-candidate selection. Individual publication
+    /// execution errors are handled by the service and do not stop this iteration.
     pub async fn run_once(&self) -> Result<usize, kernel::error::DomainError> {
         let candidates = self.service.due_candidates(100).await?;
 
         let mut executed = 0;
         for candidate in candidates {
             let id = candidate.id();
-            match self.service.execute(id).await {
-                Ok(result) => {
-                    if result.state() == admin::domain::publication::PublicationState::Completed {
-                        executed += 1;
-                    }
-                    // Blocked/cancelled states are handled by the service.
+            if let Ok(result) = self.service.execute(id).await {
+                if result.state() == admin::domain::publication::PublicationState::Completed {
+                    executed += 1;
                 }
-                Err(_) => {
-                    // Service returned an error (e.g., blocked, cancelled, or transient).
-                    // The service already persisted the appropriate state.
-                }
+                // Blocked/cancelled states are handled by the service.
+            } else {
+                // Service returned an error (e.g., blocked, cancelled, or transient).
+                // The service already persisted the appropriate state.
             }
         }
 

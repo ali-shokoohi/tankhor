@@ -75,18 +75,7 @@ impl Approval {
         {
             return ApprovalEligibility::EvidenceUnavailable;
         }
-        let reviewed = &self.approved_report;
-        let same_identity = reviewed.change_id() == current.change_id()
-            && reviewed.revision_id() == current.revision_id()
-            && reviewed.subject() == current.subject()
-            && reviewed.baseline_version() == current.baseline_version()
-            && reviewed.digest() == current.digest();
-        let same_impact = reviewed.provenance().policy() == current.provenance().policy()
-            && reviewed.provenance().source() == current.provenance().source()
-            && reviewed.effect_rule() == current.effect_rule()
-            && reviewed.evidence() == current.evidence()
-            && reviewed.readiness() == current.readiness();
-        if same_identity && same_impact {
+        if self.approved_report.matches_review(current) {
             ApprovalEligibility::Eligible
         } else {
             ApprovalEligibility::RequiresReapproval

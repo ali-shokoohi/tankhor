@@ -524,6 +524,12 @@ underlying optional product capability is needed for this management test. (PRD:
   (default Asia/Tehran), converted to UTC; ambiguous/nonexistent local times and newly
   submitted past schedules MUST be rejected. JSON time values MUST be ISO 8601 with an
   explicit offset, not naive local time; this adds no management JSON endpoint.
+  Owner-approved T467 policy (2026-11-17): use the reviewed pinned embedded IANA
+  2026b packrat/backzone profile and recurring future rules, rather than incidental
+  finite legacy transition tails. Preserve the existing numeric/parser bounds and
+  exact case-sensitive zone namespace, excluding Factory. Stored approved UTC
+  instants and exact zone bytes MUST NOT be reinterpreted after a data update;
+  a new submission resolving differently requires a new revision and approval.
   Invalidated approvals MUST block scheduled publication;
   a scheduled change MUST also be blocked if another publication has changed the same
   affected live setting or flag since approval. Fresh preview and approval against the
@@ -567,6 +573,11 @@ underlying optional product capability is needed for this management test. (PRD:
 - **FR-022**: Verified admins MUST be able to search audit history by actor, action,
   subject and time period. Non-admins MUST NOT see it. (PRD: FR-CON-01, FR-CON-37;
   acceptance: AC-ADM-022)
+  Owner-approved T467 read-model clarification: historical scheduled events with
+  missing timezone evidence MUST remain searchable with typed unavailable evidence.
+  Recovery MUST use only a provably matching immutable revision and approval;
+  never the current head or a fabricated default. New writes remain complete,
+  validated events, and append retries require proven exact equality.
 - **FR-023**: Audit history MUST be append-only: no admin may alter or delete entries.
   (PRD: FR-CON-37; NFR-SEC-09; acceptance: AC-ADM-023)
 - **FR-024**: Audit and diagnostic records MUST exclude phone numbers, authentication

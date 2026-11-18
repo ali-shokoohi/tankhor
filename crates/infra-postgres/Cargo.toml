@@ -17,6 +17,7 @@ time.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+admin = { path = "../admin", features = ["mocks"] }
 infra-auth = { path = "../infra-auth" }
 infra-sms = { path = "../infra-sms" }
 testkit = { path = "../testkit", features = ["fakes"] }

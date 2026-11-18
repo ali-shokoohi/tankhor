@@ -154,6 +154,8 @@ impl Harness {
             audit: &self.audit,
             clock: &self.clock,
             ids: &self.ids,
+
+            capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
         }
     }
 }

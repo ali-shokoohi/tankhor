@@ -1,19 +1,3 @@
-<!--
-Sync Impact Report — temporary amendment review material; remove before commit.
-Version change: 1.1.1 → 1.2.0 (MINOR, explicitly approved by the owner).
-Modified principle: VII. Security and Privacy by Default (title unchanged).
-Added sections: none. Removed sections: none. All eight principles are retained.
-Rationale: reconcile mandatory TOTP enrollment (Q23; FR-CON-02) with the no-secrets-in-UI
-rule through one narrow, owner-approved provisioning exception; no Q decision is changed.
-Test/delivery impact: authenticated enrollment must enforce exactly-once, no-store
-presentation and reject redisplay, logging or any other delivery of the provisioning
-secret/QR. All other UI secrets and all secrets in client bundles remain prohibited.
-Migration/compatibility: governance only; no application, feature, template or command
-changes are made. Runtime constitution consumers read this amendment directly.
-Input classification: all supplied intent is constitution content; no separate
-non-governance intent is deferred. Deferred placeholders/TODOs: none.
--->
-
 # Tankhor (تن‌خور) Constitution
 
 ## Core Principles
@@ -286,4 +270,65 @@ That report MUST be removed before committing the amendment. Constitution update
 rewrite dependent templates or commands; they consume this document at runtime. Any separate
 implementation or delivery work MUST remain outside the constitution-update scope.
 
-**Version**: 1.2.0 | **Ratified**: 2026-11-03 | **Last Amended**: 2026-11-05
+### One-time historical acceptance provision — 001-admin-foundation / T467 / GetChangePublications
+
+This provision applies exclusively to the historical implementation of
+`GetChangePublications` in
+`crates/admin/src/application/get_change_publications.rs`, delivered during
+T464 remediation for feature `001-admin-foundation` and reviewed at checkpoint
+T467. It does not apply to any other service, task, feature, checkpoint or
+subsequent implementation change.
+
+1. The historical finding MUST remain explicit: an intended HTTP-level failing
+   test preceded the implementation, but the dedicated mock and fake
+   application-service tests were written after the service implementation.
+   Those tests subsequently passed. Service-level test-first TDD was NOT
+   followed as required by Principle III and Development Workflow and Quality
+   Gates §7. Neither the preceding HTTP failure nor subsequent passing tests
+   establishes compliance with that service-level ordering requirement.
+
+2. Solely for this historical violation, the project owner MAY accept T467
+   notwithstanding the completion block imposed by Governance. This permission
+   becomes effective only after this amendment is explicitly approved and
+   adopted. Adoption permits a separate checkpoint acceptance decision; it
+   does not itself mark T467 complete.
+
+3. Acceptance MUST retain separate verdicts for functional acceptance and
+   historical TDD process compliance. The historical implementation MUST NOT
+   be described as fully compliant with the original service-level test-first
+   rule. The disposition MUST identify this provision and state that T467 was
+   accepted with the documented historical exception.
+
+4. All existing applicable mock, fake, HTTP, shared-contract and integration
+   coverage, functional acceptance requirements and checkpoint verification
+   gates MUST remain valid and passing. This provision waives no behavioral,
+   security, architectural, authorization, localization, accessibility,
+   persistence or release-composition requirement. Any other unresolved
+   violation or invalidated acceptance evidence continues to block completion.
+
+5. The checkpoint record MUST preserve the actual evidence and its limitations.
+   The preserved session record establishes the historical ordering; the
+   original write calls, timestamps and exact dedicated-test invocation are
+   unavailable in the current review context. No preceding intended mock/fake
+   service-level RED is established. Later passing executions establish GREEN
+   only. Missing evidence MUST NOT be invented, and production code or tests
+   MUST NOT be altered to manufacture retrospective RED.
+
+6. Principle I, Principle III and all test-first workflow requirements remain
+   mandatory for every future implementation change, including changes to
+   `GetChangePublications`. This provision creates no standing owner-waiver
+   authority, automatic precedent or entitlement to a comparable exception.
+   Any proposed additional exception requires its own constitutional amendment
+   under Governance.
+
+7. This provision changes no Q01–Q41 decision, product requirement or acceptance
+   criterion. It grants no authorization to begin T468 or Phase 9, declare an
+   optional capability delivered, claim full-product release readiness, commit,
+   push or alter Git history.
+
+8. After the separate T467 acceptance decision, this provision remains a
+   historical record only. It cannot be reused to excuse subsequent work or
+   another deviation. Its sole effect is to permit the specifically documented
+   historical checkpoint disposition without erasing the process violation.
+
+**Version**: 2.0.0 | **Ratified**: 2026-11-03 | **Last Amended**: 2026-11-17

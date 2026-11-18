@@ -26,6 +26,8 @@ pub trait AuditRepositoryContractHarness: Send + Sync {
     async fn write_companion(&self, tx: &mut TxHandle) -> Result<(), DomainError>;
     async fn companion_exists(&self, tx: &mut TxHandle) -> Result<bool, DomainError>;
     async fn begin_foreign(&self) -> Result<TxHandle, DomainError>;
+    /// Insert an immutable legacy row through fixture setup, not the append port.
+    async fn seed_historical_schedule(&self, event: AuditEntry) -> Result<(), DomainError>;
 }
 
 fn audit_id(number: u16) -> AuditId {
@@ -199,7 +201,110 @@ fn all() -> AuditFilter {
     AuditFilter::new(None, None, None, None, None).unwrap()
 }
 
-async fn read<H: AuditRepositoryContractHarness>(h: &H, filter: AuditFilter) -> Vec<AuditEntry> {
+/// Complete scheduled metadata survives a committed write and a fresh read.
+/// # Panics
+/// Panics if a repository loses zone evidence or accepts conflicting identity reuse.
+pub async fn scheduled_zone_contract<H: AuditRepositoryContractHarness>(h: &H) {
+    let original = entry(700, 1, 700, AuditAction::Scheduled);
+    let make = |zone: &str| {
+        AuditEntry::try_from(AuditInput {
+            id: original.id(),
+            event_key: original.event_key(),
+            actor: Some(original.actor()),
+            action: Some(original.action()),
+            subject: Some(original.subject()),
+            occurred_at: Some(original.occurred_at()),
+            reason: Some(original.reason()),
+            metadata: AuditMetadata::Schedule(admin::domain::audit::ScheduleMetadata::new(
+                RevisionId::from_str("019a53a0-0000-7000-8000-000000000095").unwrap(),
+                ApprovalId::from_str("019a53a0-0000-7000-8000-000000000093").unwrap(),
+                admin::domain::scheduled_time::ScheduledTime::authorized_execution(
+                    original.occurred_at() + Duration::HOUR,
+                    zone.to_owned(),
+                ),
+            )),
+        })
+        .unwrap()
+    };
+    let event = make("Europe/Berlin");
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    h.repository().append(&mut tx, event.clone()).await.unwrap();
+    h.uow().commit(tx).await.unwrap();
+    let entries = read(h, all()).await;
+    assert_eq!(
+        entries,
+        vec![event.clone()],
+        "original scheduled zone must survive a fresh read"
+    );
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    h.repository()
+        .append(&mut tx, event.clone())
+        .await
+        .expect("exact retry");
+    h.uow().commit(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert_eq!(
+        h.repository()
+            .append(&mut tx, make("Asia/Tehran"))
+            .await
+            .unwrap_err()
+            .code(),
+        kernel::error::ErrorCode::IdempotencyConflict
+    );
+    h.uow().rollback(tx).await.unwrap();
+    assert_eq!(read(h, all()).await, vec![event]);
+}
+
+/// Historical missing evidence remains visible, paginated and immutable.
+/// # Panics
+/// Panics when an adapter drops history or claims unverified retry equality.
+pub async fn historical_zone_contract<H: AuditRepositoryContractHarness>(h: &H) {
+    for n in 701..=703 {
+        h.seed_historical_schedule(entry(n, 1, 700, AuditAction::Scheduled))
+            .await
+            .unwrap();
+    }
+    let entries = read(h, all()).await;
+    assert_eq!(
+        entries.len(),
+        3,
+        "all historical rows must survive pagination"
+    );
+    for (index, row) in entries.iter().enumerate() {
+        let original = entry(
+            701 + u16::try_from(index).unwrap(),
+            1,
+            700,
+            AuditAction::Scheduled,
+        );
+        assert_eq!(row.id(), original.id());
+        assert_eq!(row.actor(), original.actor());
+        assert_eq!(row.subject(), original.subject());
+        let AuditMetadata::Schedule(evidence) = row.metadata() else {
+            panic!("missing schedule")
+        };
+        assert_eq!(
+            evidence.zone,
+            admin::domain::audit::ZoneEvidence::Unavailable
+        );
+        let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+        assert_eq!(
+            h.repository()
+                .append(&mut tx, original)
+                .await
+                .unwrap_err()
+                .code(),
+            kernel::error::ErrorCode::IdempotencyConflict
+        );
+        h.uow().rollback(tx).await.unwrap();
+    }
+    assert_eq!(read(h, all()).await, entries);
+}
+
+async fn read<H: AuditRepositoryContractHarness>(
+    h: &H,
+    filter: AuditFilter,
+) -> Vec<admin::domain::audit::AuditReadEntry> {
     let mut tx = h.uow().begin(TransactionMode::ReadOnly).await.unwrap();
     let mut after = None;
     let mut result = Vec::new();
@@ -213,7 +318,7 @@ async fn read<H: AuditRepositoryContractHarness>(h: &H, filter: AuditFilter) -> 
         for event in &page.entries {
             let key = (event.occurred_at(), event.id());
             if let Some(previous) = result.last() {
-                let previous: &AuditEntry = previous;
+                let previous: &admin::domain::audit::AuditReadEntry = previous;
                 assert!(
                     key > (previous.occurred_at(), previous.id()),
                     "unstable cursor order"

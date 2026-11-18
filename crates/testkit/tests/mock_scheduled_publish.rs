@@ -66,6 +66,8 @@ async fn overdue_runner_reads_bounded_due_work_rechecks_and_audits_once() {
         audit: &MockAuditRepository::new(),
         clock: &clock,
         ids: &MockIdGenerator::new(),
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
 
     let result = service.execute(publication_id()).await;
@@ -239,6 +241,8 @@ async fn revoked_scheduler_cancels_publication() {
         audit: &audit,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
 
     let result = service.execute(publication_id()).await.unwrap();
@@ -467,6 +471,8 @@ async fn scheduled_cancellation_is_audited_once_or_rolled_back() {
         audit: &audit,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
 
     let result = service.execute(publication_id()).await;
@@ -552,6 +558,8 @@ async fn recovered_scheduler_cancels_publication() {
         audit: &audit,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let result = service.execute(publication_id()).await.unwrap();
     assert_eq!(result.state(), PublicationState::Cancelled);
@@ -633,6 +641,8 @@ async fn deactivated_scheduler_cancels_publication() {
         audit: &audit,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let result = service.execute(publication_id()).await.unwrap();
     assert_eq!(result.state(), PublicationState::Cancelled);
@@ -668,6 +678,8 @@ async fn cancelled_schedule_requires_different_admin() {
         audit: &MockAuditRepository::new(),
         clock: &clock,
         ids: &MockIdGenerator::new(),
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let result = service.execute(publication_id()).await;
     assert!(result.is_err(), "cancelled publication must not execute");

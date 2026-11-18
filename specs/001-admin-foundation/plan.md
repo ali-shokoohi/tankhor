@@ -77,7 +77,14 @@ Fluent bundles; vendored htmx 2.x; SQLx 0.9.0; `utoipa = "6.0"`, `utoipa-axum = 
 `RUSTSEC-2024-0436`; the `6.0`/`0.3`/`10.0.2` family passes `cargo deny` with zero exceptions);
 webauthn-rs 0.6.2; totp-rs 6.0.0; aes-gcm 0.11.1; reqwest in infra-sms
 only; uuid, time, serde, thiserror, async-trait and sha2 as appropriate pure libraries;
-pure chrono/chrono-tz with pinned embedded IANA rules for local scheduling resolution.
+pure tz-rs =0.7.3 (default features off, alloc) and tzdb =0.7.3 (default features off)
+for local scheduling resolution. Cargo.lock pins tzdb_data 0.2.5 / IANA 2026b,
+using the reviewed PACKRATDATA=backzone / PACKRATLIST=zone.tab profile. The
+2026-11-17 owner-approved T467 policy supersedes the historical Chrono dependency
+choice, preserving the console grammar, numeric bounds and exact 597-name
+namespace (Factory excluded). See evidence/t467-timezone/README.md for reviewed
+semantic changes, original hashes and reproducibility limits. Future updates
+require reviewed data/version diffs; stored UTC approvals are never reinterpreted.
 Research R12–R13 verifies metadata/protocols; the first TDD build resolves exact compatible
 patches into Cargo.lock. No dependency compilation is claimed by planning.
 

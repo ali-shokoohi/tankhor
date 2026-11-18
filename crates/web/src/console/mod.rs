@@ -9,6 +9,7 @@ pub mod audit;
 pub mod auth;
 pub mod changes;
 pub mod enrollment;
+pub mod flags;
 pub mod guard;
 pub mod preferences;
 pub mod publications;
@@ -87,7 +88,7 @@ pub fn access_router(
         ))
 }
 
-/// Assemble delivered US2 settings and change-preview routes.
+/// Assemble delivered US2 settings, US6 flag and change-preview routes.
 pub fn registry_router(
     services: ConsoleServices,
     csrf: crate::security::CsrfProtectionState,
@@ -96,6 +97,12 @@ pub fn registry_router(
     settings::settings_list_router(services.clone(), cookies)
         .merge(settings::setting_detail_router(services.clone(), cookies))
         .merge(settings::setting_draft_router(
+            services.clone(),
+            csrf.clone(),
+            cookies,
+        ))
+        .merge(flags::flags_list_router(services.clone(), cookies))
+        .merge(flags::flag_draft_router(
             services.clone(),
             csrf.clone(),
             cookies,

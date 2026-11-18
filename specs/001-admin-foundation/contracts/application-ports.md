@@ -144,13 +144,23 @@ testkit store. Each named suite is executed unchanged against both implementatio
 | FlagRepository | list/get live/history; lock; append version; CAS pointer | `flag_repository_contract`: six OFF seeds, boolean values/history, matching subject and no silent enablement |
 | ChangeRepository | get head/revision; append revision with expected head; persist preview/approval; read exact review | `change_repository_contract`: stale save, immutable revisions, timing edits, approval/baseline identity |
 | PublicationRepository | create/retry idempotent request with scheduling admin/epoch/approver and optional cancelled predecessor; list bounded pending/retryable-blocked due candidates; lock/get result; conditionally complete/block/cancel expected state; resolve outcome | `publication_repository_contract`: identity/payload conflicts, authority and approval attribution round-trip, cancellation terminality/audit rollback/once-only result, another-admin reschedule linkage, due timing, guarded blocked retry, stale-state rejection and concurrent one effect |
-| AuditRepository | append typed event; search filtered cursor pages | `audit_repository_contract`: event uniqueness, ordering/filters, no edit/delete API, transactional append failure |
+| AuditRepository | append complete validated AuditEntry; search filtered cursor pages of AuditReadEntry | `audit_repository_contract`: event uniqueness, ordering/filters, no edit/delete API, transactional append failure; scheduled-zone and historical-evidence shared contracts |
 | AdminRepository | keyed identity lookup; bounded safe list; get/lock; invite; epoch CAS atomically with invalidating admin state; record/read/conditionally consume/revoke target enrollment authorization | `admin_repository_contract`: identity uniqueness, safe listing, another-admin authorization, target/purpose/expiry/epoch/stage matching, single-use races and recovery replacement; every committed admin revocation/deactivation/recovery durably advances epoch, restoration never resets/reuses it; deactivate→reactivate/revoke→restore round-trips, unchanged-epoch control, stale CAS and rollback |
 | AdminCredentialRepository | list active; insert; get/lock; revision CAS; accepted-step CAS; revoke all | `admin_credential_repository_contract`: credential identity uniqueness, stale snapshot/replay rejection and revocation |
 | SessionStore | insert/lookup/check/revoke sessions; create/read/conditionally consume/supersede/revoke primary proofs and ceremonies; conditionally mark TOTP provisioning presented once | `session_store_contract`: stage/target/browser/session/purpose/epoch/expiry, credential revision, one-use/presentation races, no redisplay, revocation, encrypted state and digest-only references |
 | OtpChallengeRepository | create; supersede predecessor; increment failed attempts; consume once; record safe submission category | `otp_challenge_repository_contract`: keyed digest only, original expiry across failover, replay and concurrent consumption |
 | RateLimitRepository | atomic per-subject/origin bucket increment/read | `rate_limit_repository_contract`: limits persist across provider failover, resend and concurrent requests |
 | HealthProbe | sanitized migrated-store and actual-seed readiness | `health_probe_contract`: missing schema/unseeded/unavailable fail closed; genuine seeded store is ready |
+
+Owner-approved T467 audit clarification (2026-11-17): search projections represent
+scheduled timezone evidence as `Known(AuditZone)` or `Unavailable`, preserving all
+event identity, attribution, UTC timestamps, ordering and pagination. Projections
+cannot be appended as events. New scheduled writes store the original zone using
+the existing paired audit schedule columns. Legacy missing evidence may be recovered
+only from the exact immutable revision and matching approval/preview, checking subject,
+revision, schedule instant, digest and chronology; never the current head. Unrecoverable
+rows remain visible. Identical append retries succeed only with proven complete equality;
+changed-zone identity reuse or unavailable equality conflicts. Reads never backfill rows.
 
 Repository fakes serialize transactions; real PostgreSQL tests additionally prove row locks,
 CAS, restricted privileges, triggers and simultaneous worker/HTTP execution.

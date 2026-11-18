@@ -59,6 +59,8 @@ impl WorkerComposition {
             audit: self.audit.as_ref(),
             clock: self.clock.as_ref(),
             ids: self.ids.as_ref(),
+
+            capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
         };
         ScheduledWorker::new(Box::new(service)).run_once().await
     }

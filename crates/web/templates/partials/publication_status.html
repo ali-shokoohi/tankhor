@@ -1,8 +1,18 @@
 <section class="change-publication" aria-label="{{ publish_label }}">
+    {% if !rejection_title.is_empty() %}
+    <div class="form-alert" id="publication-error" role="alert" aria-labelledby="publication-error-title">
+        <h2 id="publication-error-title">{{ rejection_title }}</h2>
+        <p>{{ rejection_reason }}</p>
+        <p>{{ unchanged_label }}</p>
+    </div>
+    {% endif %}
     {% if has_publication %}
     <article class="publication-status" data-publication-state="{{ publication_state }}">
         <p><code dir="ltr">{{ publication_id }}</code></p>
         <p><code dir="ltr">{{ publication_state }}</code></p>
+        {% if !blocked_reason.is_empty() %}
+        <p role="alert" data-blocked-reason="{{ blocked_reason }}">{{ blocked_label }} {{ unchanged_label }}</p>
+        {% endif %}
         {% if !publication_reason.is_empty() %}
         <p role="alert" data-cancellation-reason="{{ publication_reason }}">{{ publication_reason_label }}</p>
         {% endif %}
@@ -13,19 +23,28 @@
     </article>
     {% endif %}
     <form method="post" action="{{ approve_action }}" class="console-form">
+        <input type="hidden" name="lang" value="{{ lang }}">
+        <input type="hidden" name="theme" value="{{ theme }}">
+        <input type="hidden" name="viewport" value="{{ viewport }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="preview_id" value="{{ preview_id }}">
         <input type="hidden" name="revision_id" value="{{ revision_id }}">
         <button type="submit" class="console-button">{{ approve_label }}</button>
     </form>
     <form method="post" action="{{ publish_action }}" class="console-form">
+        <input type="hidden" name="lang" value="{{ lang }}">
+        <input type="hidden" name="theme" value="{{ theme }}">
+        <input type="hidden" name="viewport" value="{{ viewport }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="approval_id" value="{{ approval_id }}">
         <input type="hidden" name="revision_id" value="{{ revision_id }}">
-        <label><input type="checkbox" name="urgent" value="true" required> {{ urgent_label }}</label>
+        <label><input type="checkbox" name="urgent" value="true" required{% if urgent_checked %} checked{% endif %}> {{ urgent_label }}</label>
         <button type="submit" class="console-button">{{ publish_label }}</button>
     </form>
     <form method="post" action="{{ schedule_action }}" class="console-form">
+        <input type="hidden" name="lang" value="{{ lang }}">
+        <input type="hidden" name="theme" value="{{ theme }}">
+        <input type="hidden" name="viewport" value="{{ viewport }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="approval_id" value="{{ approval_id }}">
         <input type="hidden" name="revision_id" value="{{ revision_id }}">

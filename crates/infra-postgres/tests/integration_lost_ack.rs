@@ -98,6 +98,7 @@ async fn lost_commit_ack_resolves_by_publication_id(
         audit: &fixture.audits,
         clock: &clock,
         ids: &ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let input = PublishInput {
         actor,

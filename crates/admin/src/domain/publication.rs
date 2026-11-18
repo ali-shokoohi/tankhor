@@ -306,6 +306,13 @@ impl PublicationRequest {
             return Err(DomainError::conflict(ErrorCode::StaleRevision));
         }
 
+        if let ChangeSubject::Flag(_flag) = draft.subject()
+            && head_rev.value() == ChangeValue::Boolean(true)
+            && current_report.readiness() != Some(ReadinessStatus::Ready)
+        {
+            return Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable));
+        }
+
         match approval.eligibility(current_report) {
             ApprovalEligibility::Eligible => {}
             ApprovalEligibility::RequiresReapproval => {
@@ -314,13 +321,6 @@ impl PublicationRequest {
             ApprovalEligibility::EvidenceUnavailable => {
                 return Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable));
             }
-        }
-
-        if let ChangeSubject::Flag(_flag) = draft.subject()
-            && head_rev.value() == ChangeValue::Boolean(true)
-            && current_report.readiness() != Some(ReadinessStatus::Ready)
-        {
-            return Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable));
         }
 
         Ok(Self {

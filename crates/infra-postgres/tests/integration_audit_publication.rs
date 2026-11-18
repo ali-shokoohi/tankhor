@@ -5,7 +5,7 @@ mod publication;
 use admin::{
     application::scheduled_publish::ScheduledPublish,
     domain::{
-        audit::{Actor, AuditAction, AuditEntry, Executor, ReasonCode, Subject},
+        audit::{Actor, AuditAction, Executor, ReasonCode, Subject},
         publication::{PublicationCancellationReason, PublicationState},
         settings::SettingKey,
     },
@@ -26,7 +26,10 @@ use testkit::{
     fixtures::database::FixtureDatabase,
 };
 
-async fn entries(fixture: &RealPublicationFixture, action: AuditAction) -> Vec<AuditEntry> {
+async fn entries(
+    fixture: &RealPublicationFixture,
+    action: AuditAction,
+) -> Vec<admin::domain::audit::AuditReadEntry> {
     let mut tx = fixture.uow.begin(TransactionMode::ReadOnly).await.unwrap();
     let page = fixture
         .audits
@@ -69,6 +72,8 @@ async fn audit_publication_matches_committed_action(
         audit: &fixture.audits,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let request = fixture
         .seed_scheduled_publication(600, SettingKey::StudioTempUploadDays)

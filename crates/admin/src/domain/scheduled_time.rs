@@ -1,9 +1,6 @@
 //! Embedded-IANA-zone schedule parsing with explicit current time.
 
-use chrono::{LocalResult, NaiveDateTime, TimeZone};
-use chrono_tz::Tz;
 use kernel::error::{DomainError, ErrorCode};
-use std::str::FromStr;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,16 +18,13 @@ impl ScheduledTime {
         now: OffsetDateTime,
     ) -> Result<Self, DomainError> {
         let zone = zone.unwrap_or("Asia/Tehran");
-        let timezone = Tz::from_str(zone).map_err(|_| invalid())?;
-        let local =
-            NaiveDateTime::parse_from_str(local, "%Y-%m-%dT%H:%M").map_err(|_| invalid())?;
-        let resolved = match timezone.from_local_datetime(&local) {
-            LocalResult::Single(value) => value,
-            LocalResult::Ambiguous(_, _) | LocalResult::None => return Err(invalid()),
-        };
-        let nanos = i128::from(resolved.timestamp()) * 1_000_000_000
-            + i128::from(resolved.timestamp_subsec_nanos());
-        let utc = OffsetDateTime::from_unix_timestamp_nanos(nanos).map_err(|_| invalid())?;
+        let timezone = embedded_zone(zone).ok_or_else(invalid)?;
+        let (year, month, day, hour, minute) = parse_console(local)?;
+        let matches = tz::DateTime::find(year, month, day, hour, minute, 0, 0, timezone)
+            .map_err(|_| invalid())?;
+        let resolved = matches.unique().ok_or_else(invalid)?;
+        let utc =
+            OffsetDateTime::from_unix_timestamp(resolved.unix_time()).map_err(|_| invalid())?;
         Self::new_submission(utc, zone.to_owned(), now)
     }
 
@@ -74,6 +68,62 @@ impl ScheduledTime {
     pub fn zone(&self) -> &str {
         &self.zone
     }
+}
+
+/// Exact legacy zone namespace; the embedded lookup itself is case-insensitive.
+pub(crate) fn embedded_zone(zone: &str) -> Option<tz::TimeZoneRef<'static>> {
+    if zone == "Factory" || !tzdb::TZ_NAMES.contains(&zone) {
+        return None;
+    }
+    tzdb::tz_by_name(zone)
+}
+
+// Preserve the existing %Y-%m-%dT%H:%M grammar, including numeric padding and
+// signed extended years. Calendar validation belongs to tz-rs, not this scanner.
+fn parse_console(mut input: &str) -> Result<(i32, u8, u8, u8, u8), DomainError> {
+    input = input.trim_start();
+    let signed = input.starts_with(['+', '-']);
+    let negative = input.starts_with('-');
+    if signed {
+        input = &input[1..];
+    }
+    let year = number(&mut input, if signed { usize::MAX } else { 4 }, false)?;
+    let year = if negative { -year } else { year };
+    let year = i32::try_from(year).map_err(|_| invalid())?;
+    delimiter(&mut input, '-')?;
+    let month = u8::try_from(number(&mut input, 2, true)?).map_err(|_| invalid())?;
+    delimiter(&mut input, '-')?;
+    let day = u8::try_from(number(&mut input, 2, true)?).map_err(|_| invalid())?;
+    delimiter(&mut input, 'T')?;
+    let hour = u8::try_from(number(&mut input, 2, true)?).map_err(|_| invalid())?;
+    delimiter(&mut input, ':')?;
+    let minute = u8::try_from(number(&mut input, 2, true)?).map_err(|_| invalid())?;
+    if !input.is_empty() {
+        return Err(invalid());
+    }
+    Ok((year, month, day, hour, minute))
+}
+
+fn number(input: &mut &str, width: usize, whitespace: bool) -> Result<i64, DomainError> {
+    if whitespace {
+        *input = input.trim_start();
+    }
+    let count = input
+        .bytes()
+        .take(width)
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if count == 0 {
+        return Err(invalid());
+    }
+    let value = input[..count].parse().map_err(|_| invalid())?;
+    *input = &input[count..];
+    Ok(value)
+}
+
+fn delimiter(input: &mut &str, delimiter: char) -> Result<(), DomainError> {
+    *input = input.strip_prefix(delimiter).ok_or_else(invalid)?;
+    Ok(())
 }
 
 const fn invalid() -> DomainError {

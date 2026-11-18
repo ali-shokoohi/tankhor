@@ -11,6 +11,7 @@ use crate::{
         auth_state::BindingDigest,
         change_approval::Approval,
         change_revision::ChangeRevision,
+        flag_readiness::CapabilityEvidenceSource,
     },
     ports::{
         admin_repository::AdminRepository, audit_repository::AuditRepository,
@@ -45,6 +46,7 @@ pub struct Approve<'a> {
     pub audit: &'a dyn AuditRepository,
     pub clock: &'a dyn Clock,
     pub ids: &'a dyn IdGenerator,
+    pub capabilities: &'a CapabilityEvidenceSource,
 }
 
 impl Approve<'_> {
@@ -56,6 +58,7 @@ impl Approve<'_> {
     pub async fn execute(&self, input: ApproveInput) -> Result<Approval, DomainError> {
         let change_id = parse::<ChangeId>(&input.change)?;
         let preview_id = parse::<PreviewId>(&input.preview)?;
+        let capabilities = self.capabilities.snapshot();
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let result = async {
             let session = self
@@ -130,12 +133,21 @@ impl Approve<'_> {
                 return Err(DomainError::validation(ErrorCode::InvalidValue));
             }
 
-            // Check all six launch flags remain OFF for capability changes.
-            if let crate::domain::change_revision::ChangeSubject::Flag(_) = draft.subject()
-                && let Some(readiness) = report.readiness()
-                && readiness == crate::domain::flag_readiness::ReadinessStatus::Ready
+            // Enablement needs Ready evidence both in the reviewed report and now.
+            if matches!(
+                draft.subject(),
+                crate::domain::change_revision::ChangeSubject::Flag(_)
+            ) && draft.current().map(ChangeRevision::value)
+                == Some(crate::domain::change_revision::ChangeValue::Boolean(true))
             {
-                return Err(DomainError::validation(ErrorCode::InvalidValue));
+                let ready = Some(crate::domain::flag_readiness::ReadinessStatus::Ready);
+                let current = capabilities.current_report(&draft, &report, now)?;
+                if report.readiness() != ready || current.readiness() != ready {
+                    return Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable));
+                }
+                if !report.matches_review(&current) {
+                    return Err(DomainError::conflict(ErrorCode::StaleRevision));
+                }
             }
 
             let approval_id = self.ids.next_approval_id().await?;

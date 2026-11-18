@@ -10,6 +10,7 @@ use admin::{
         approve::{Approve, ApproveInput},
         console_services::ConsoleServices,
         get_change::{ChangeDetails, GetChange, GetChangeInput},
+        get_change_publications::{GetChangePublications, GetChangePublicationsInput},
         get_publication::{GetPublication, GetPublicationInput},
         get_setting::{GetSetting, GetSettingInput},
         preview::{Preview, PreviewEvidence, PreviewInput},
@@ -20,6 +21,7 @@ use admin::{
         auth_state::BindingDigest,
         change_preview::PreviewReport,
         change_revision::{ChangeSubject, ChangeValue},
+        flag_readiness::{CapabilityEvidenceSource, ReadinessStatus},
         formats::{FormatSet, ImageFormat},
         impact_attempts::{GenerationUnitSnapshot, UnitQueueState},
         impact_cards::CardProjectSnapshot,
@@ -27,7 +29,10 @@ use admin::{
         impact_photos::PhotoAccountSnapshot,
         impact_recovery::PendingRecoverySnapshot,
         impact_uploads::UploadPolicySnapshot,
-        publication::{PublicationCancellationReason, PublicationRequest, PublicationState},
+        publication::{
+            PublicationBlockedReason, PublicationCancellationReason, PublicationRequest,
+            PublicationState,
+        },
         secrets::SecretBytes,
         settings::{SettingKey, SettingValue},
     },
@@ -132,6 +137,12 @@ struct ChangePageTemplate<'a> {
     scheduled_at: String,
     executed_at: String,
     reschedule_label: String,
+    blocked_reason: String,
+    blocked_label: String,
+    rejection_title: String,
+    rejection_reason: String,
+    unchanged_label: String,
+    urgent_checked: bool,
     fragment: bool,
 }
 
@@ -261,11 +272,15 @@ async fn handle_get_change(
                     })
                     .await
                 {
-                    Ok(publication) => Some(publication),
-                    Err(error) => return publication_error(error),
+                    Ok(publication) if publication.change_id() == details.id => Some(publication),
+                    Ok(_) => return map_change_error(DomainError::validation(ErrorCode::NotFound)),
+                    Err(error) => return map_change_error(error),
                 }
             } else {
-                None
+                match blocked_publication(&state, actor.clone(), &details).await {
+                    Ok(publication) => publication,
+                    Err(error) => return map_change_error(error),
+                }
             };
             let live_value = resolve_live_value(&state.services, actor, details.subject).await;
             let csrf_token = csrf
@@ -283,6 +298,7 @@ async fn handle_get_change(
                 None,
                 String::new(),
                 publication.as_ref(),
+                None,
                 is_htmx_request(&headers),
             )
         }
@@ -301,14 +317,164 @@ fn publication_redirect(change: &str) -> Response {
     )
 }
 
-fn publication_error(_error: DomainError) -> Response {
-    no_store((StatusCode::UNPROCESSABLE_ENTITY, Html(String::new())).into_response())
+struct PublicationRejection {
+    reason_key: &'static str,
+    urgent: bool,
+    approval_id: Option<String>,
+}
+
+const fn readiness_rejection_key(status: ReadinessStatus) -> &'static str {
+    match status {
+        ReadinessStatus::NotDelivered => "publication-blocked-not-delivered",
+        ReadinessStatus::Ready => "publication-blocked-generic",
+        ReadinessStatus::Failed => "publication-blocked-failed",
+        ReadinessStatus::Unknown => "publication-blocked-unknown",
+    }
+}
+
+const fn blocked_message_key(reason: PublicationBlockedReason) -> &'static str {
+    match reason {
+        PublicationBlockedReason::CapabilityNotDelivered => "publication-blocked-not-delivered",
+        PublicationBlockedReason::InvalidatedApproval
+        | PublicationBlockedReason::StaleBaseline
+        | PublicationBlockedReason::EvidenceUnavailable => "publication-blocked-stale",
+        PublicationBlockedReason::PrerequisiteUnavailable => "publication-blocked-generic",
+    }
+}
+
+fn format_key(catalog: &ConsoleCatalog, locale: Locale, key: &str) -> String {
+    catalog.format(locale, key, &[]).unwrap_or_default()
+}
+
+/// Maps a typed rejection to its Fluent key; `None` means the error is not a publication
+/// rejection and keeps its existing status mapping.
+fn rejection_reason_key(error: DomainError, subject: ChangeSubject) -> Option<&'static str> {
+    match (error.category(), error.code()) {
+        (ErrorCategory::Unavailable, ErrorCode::PrerequisiteUnavailable) => Some(match subject {
+            ChangeSubject::Flag(key) => readiness_rejection_key(
+                CapabilityEvidenceSource::registered()
+                    .snapshot()
+                    .observation(key)
+                    .evidence()
+                    .status(),
+            ),
+            ChangeSubject::Setting(_) => "publication-blocked-generic",
+        }),
+        (ErrorCategory::Conflict, ErrorCode::StaleRevision) => Some("publication-blocked-stale"),
+        (ErrorCategory::Validation, ErrorCode::InvalidValue | ErrorCode::NotFound) => {
+            Some("publication-blocked-generic")
+        }
+        _ => None,
+    }
+}
+
+async fn blocked_publication(
+    state: &ChangesState,
+    actor: BindingDigest,
+    details: &ChangeDetails,
+) -> Result<Option<PublicationRequest>, DomainError> {
+    let service = GetChangePublications {
+        uow: state.services.uow.as_ref(),
+        sessions: state.services.sessions.as_ref(),
+        admins: state.services.admins.as_ref(),
+        publications: state.services.publications.as_ref(),
+        clock: state.services.clock.as_ref(),
+    };
+    let publications = service
+        .execute(GetChangePublicationsInput {
+            actor,
+            change: details.id.to_string(),
+        })
+        .await?;
+    let current = details.current.as_ref().map(|revision| revision.id);
+    Ok(publications.into_iter().rev().find(|request| {
+        request.state() == PublicationState::Blocked && Some(request.revision_id()) == current
+    }))
+}
+
+/// Re-renders the change page as a localized 422 for a rejected publication request, or maps
+/// non-rejection errors (authentication, authorisation, conflicts, internal) as before.
+async fn publication_rejection(
+    state: &ChangesState,
+    actor: BindingDigest,
+    id: String,
+    error: DomainError,
+    context: (&ChangeQuery, &HeaderMap, Option<Extension<CsrfContext>>),
+    fields: &BTreeMap<String, Vec<String>>,
+) -> Response {
+    let (query, headers, csrf) = context;
+    let get_change = GetChange {
+        uow: state.services.uow.as_ref(),
+        admins: state.services.admins.as_ref(),
+        sessions: state.services.sessions.as_ref(),
+        changes: state.services.changes.as_ref(),
+        clock: state.services.clock.as_ref(),
+    };
+    let details = match get_change
+        .execute(GetChangeInput {
+            actor: actor.clone(),
+            change: id,
+        })
+        .await
+    {
+        Ok(details) => details,
+        Err(get_error) => return map_change_error(get_error),
+    };
+    let Some(reason_key) = rejection_reason_key(error, details.subject) else {
+        return map_change_error(error);
+    };
+    let form_lang = first_field(fields, "lang").or(query.lang.as_deref());
+    let locale = resolve_locale(form_lang, headers, state.cookies);
+    let theme = crate::presentation::resolve_stored_theme(
+        first_field(fields, "theme").or(query.theme.as_deref()),
+        headers,
+        state.cookies,
+    )
+    .as_str();
+    let viewport = resolve_viewport(first_field(fields, "viewport").or(query.viewport.as_deref()));
+    let csrf_token = csrf
+        .and_then(|Extension(ctx)| String::from_utf8(ctx.expected_bytes().to_vec()).ok())
+        .or_else(|| first_field(fields, "csrf_token").map(ToOwned::to_owned))
+        .unwrap_or_default();
+    let publication = match blocked_publication(state, actor.clone(), &details).await {
+        Ok(publication) => publication,
+        Err(error) => return map_change_error(error),
+    };
+    let live_value = resolve_live_value(&state.services, actor, details.subject).await;
+    let rejection = PublicationRejection {
+        reason_key,
+        urgent: first_field(fields, "urgent") == Some("true"),
+        approval_id: first_field(fields, "approval_id")
+            .filter(|value| value.parse::<kernel::ids::ApprovalId>().is_ok())
+            .map(ToOwned::to_owned),
+    };
+    render_change_page(
+        if error.category() == ErrorCategory::Conflict {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        },
+        &state.catalog,
+        locale,
+        theme,
+        viewport,
+        &details,
+        &live_value,
+        &csrf_token,
+        None,
+        String::new(),
+        publication.as_ref(),
+        Some(&rejection),
+        is_htmx_request(headers),
+    )
 }
 
 async fn handle_approve(
     State(state): State<ChangesState>,
     Path(id): Path<String>,
+    Query(query): Query<ChangeQuery>,
     headers: HeaderMap,
+    csrf: Option<Extension<CsrfContext>>,
     body: Bytes,
 ) -> Response {
     let Some(actor) = extract_session_digest(&state.services, state.cookies, &headers).await else {
@@ -325,7 +491,9 @@ async fn handle_approve(
         audit: state.services.audit.as_ref(),
         clock: state.services.clock.as_ref(),
         ids: state.services.ids.as_ref(),
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
+    let actor_for_error = actor.clone();
     match service
         .execute(ApproveInput {
             actor,
@@ -337,20 +505,43 @@ async fn handle_approve(
         .await
     {
         Ok(_) => publication_redirect(&id),
-        Err(error) => publication_error(error),
+        Err(error) => {
+            publication_rejection(
+                &state,
+                actor_for_error,
+                id,
+                error,
+                (&query, &headers, csrf),
+                &fields,
+            )
+            .await
+        }
     }
 }
 
 async fn handle_publish(
     State(state): State<ChangesState>,
     Path(id): Path<String>,
+    Query(query): Query<ChangeQuery>,
     headers: HeaderMap,
+    csrf: Option<Extension<CsrfContext>>,
     body: Bytes,
 ) -> Response {
     let Some(actor) = extract_session_digest(&state.services, state.cookies, &headers).await else {
         return no_store((StatusCode::UNAUTHORIZED, Html(String::new())).into_response());
     };
     let fields = parse_form_fields(&body);
+    if first_field(&fields, "urgent") != Some("true") {
+        return publication_rejection(
+            &state,
+            actor,
+            id,
+            DomainError::validation(ErrorCode::InvalidValue),
+            (&query, &headers, csrf),
+            &fields,
+        )
+        .await;
+    }
     let service = Publish {
         uow: state.services.uow.as_ref(),
         sessions: state.services.sessions.as_ref(),
@@ -362,7 +553,9 @@ async fn handle_publish(
         audit: state.services.audit.as_ref(),
         clock: state.services.clock.as_ref(),
         ids: state.services.ids.as_ref(),
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
+    let actor_for_error = actor.clone();
     match service
         .execute(PublishInput {
             actor,
@@ -375,14 +568,26 @@ async fn handle_publish(
         .await
     {
         Ok(publication) => publication_redirect(&format!("{id}?publication={}", publication.id())),
-        Err(error) => publication_error(error),
+        Err(error) => {
+            publication_rejection(
+                &state,
+                actor_for_error,
+                id,
+                error,
+                (&query, &headers, csrf),
+                &fields,
+            )
+            .await
+        }
     }
 }
 
 async fn handle_schedule_publish(
     State(state): State<ChangesState>,
     Path(id): Path<String>,
+    Query(query): Query<ChangeQuery>,
     headers: HeaderMap,
+    csrf: Option<Extension<CsrfContext>>,
     body: Bytes,
 ) -> Response {
     let Some(actor) = extract_session_digest(&state.services, state.cookies, &headers).await else {
@@ -400,7 +605,10 @@ async fn handle_schedule_publish(
         audit: state.services.audit.as_ref(),
         clock: state.services.clock.as_ref(),
         ids: state.services.ids.as_ref(),
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
+    let actor_for_error = actor.clone();
     match service
         .execute(SchedulePublishInput {
             actor,
@@ -419,7 +627,17 @@ async fn handle_schedule_publish(
         .await
     {
         Ok(publication) => publication_redirect(&format!("{id}?publication={}", publication.id())),
-        Err(error) => publication_error(error),
+        Err(error) => {
+            publication_rejection(
+                &state,
+                actor_for_error,
+                id,
+                error,
+                (&query, &headers, csrf),
+                &fields,
+            )
+            .await
+        }
     }
 }
 
@@ -486,6 +704,7 @@ async fn handle_preview(
         audit: state.services.audit.as_ref(),
         clock: state.services.clock.as_ref(),
         ids: state.services.ids.as_ref(),
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
 
     match preview
@@ -521,6 +740,7 @@ async fn handle_preview(
                 None,
                 String::new(),
                 None,
+                None,
                 is_htmx_request(&headers),
             )
         }
@@ -545,6 +765,7 @@ async fn handle_preview(
                 Some(submitted_revision),
                 conflict_msg,
                 None,
+                None,
                 is_htmx_request(&headers),
             )
         }
@@ -565,6 +786,7 @@ fn render_change_page(
     preserved_revision: Option<String>,
     conflict_error: String,
     publication: Option<&PublicationRequest>,
+    rejection: Option<&PublicationRejection>,
     fragment: bool,
 ) -> Response {
     let (subject_key, subject_label_key) = match details.subject {
@@ -636,6 +858,9 @@ fn render_change_page(
             .format(locale, "publication-cancelled-reason", &[])
             .unwrap_or_default()
     };
+    let blocked = publication
+        .filter(|request| request.state() == PublicationState::Blocked)
+        .and_then(PublicationRequest::blocked_reason);
     let format_instant = |value: Option<OffsetDateTime>| {
         value
             .and_then(|instant| instant.format(&Rfc3339).ok())
@@ -681,10 +906,14 @@ fn render_change_page(
         approve_action: format!("/console/changes/{}/approve", details.id),
         publish_action: format!("/console/changes/{}/publish", details.id),
         schedule_action: format!("/console/changes/{}/schedule-publish", details.id),
-        approval_id: details
-            .approval
-            .as_ref()
-            .map(|approval| approval.id().to_string())
+        approval_id: rejection
+            .and_then(|rejected| rejected.approval_id.clone())
+            .or_else(|| {
+                details
+                    .approval
+                    .as_ref()
+                    .map(|approval| approval.id().to_string())
+            })
             .unwrap_or_default(),
         approve_label: catalog
             .format(locale, "change-approve-submit", &[])
@@ -748,6 +977,20 @@ fn render_change_page(
         reschedule_label: catalog
             .format(locale, "publication-reschedule-submit", &[])
             .unwrap_or_default(),
+        blocked_reason: blocked
+            .map_or("", PublicationBlockedReason::as_str)
+            .to_owned(),
+        blocked_label: blocked.map_or_else(String::new, |reason| {
+            format_key(catalog, locale, blocked_message_key(reason))
+        }),
+        rejection_title: rejection.map_or_else(String::new, |_| {
+            format_key(catalog, locale, "publication-error-title")
+        }),
+        rejection_reason: rejection.map_or_else(String::new, |rejected| {
+            format_key(catalog, locale, rejected.reason_key)
+        }),
+        unchanged_label: format_key(catalog, locale, "publication-unchanged"),
+        urgent_checked: rejection.is_some_and(|rejected| rejected.urgent),
         fragment,
     };
     let mut response = render_html(status, &template);
@@ -897,7 +1140,22 @@ async fn resolve_live_value(
                     |summary| format_setting_value(&summary.value),
                 )
         }
-        ChangeSubject::Flag(_) => "false".to_owned(),
+        ChangeSubject::Flag(key) => {
+            use admin::application::list_flags::{ListFlags, ListFlagsInput};
+            ListFlags {
+                uow: services.uow.as_ref(),
+                admins: services.admins.as_ref(),
+                sessions: services.sessions.as_ref(),
+                flags: services.flags.as_ref(),
+                clock: services.clock.as_ref(),
+            }
+            .execute(ListFlagsInput { actor })
+            .await
+            .ok()
+            .and_then(|list| list.entries.into_iter().find(|entry| entry.key == key))
+            .map(|entry| entry.value.to_string())
+            .unwrap_or_default()
+        }
     }
 }
 
@@ -1059,4 +1317,25 @@ pub(crate) fn no_store(mut response: Response) -> Response {
         header::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_statuses_map_to_their_own_localized_reason() {
+        assert_eq!(
+            readiness_rejection_key(ReadinessStatus::NotDelivered),
+            "publication-blocked-not-delivered"
+        );
+        assert_eq!(
+            readiness_rejection_key(ReadinessStatus::Failed),
+            "publication-blocked-failed"
+        );
+        assert_eq!(
+            readiness_rejection_key(ReadinessStatus::Unknown),
+            "publication-blocked-unknown"
+        );
+    }
 }

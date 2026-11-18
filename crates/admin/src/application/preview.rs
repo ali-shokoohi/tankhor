@@ -9,6 +9,7 @@ use crate::{
         change_preview::{EffectRule, ImpactProvenance, PopulationEvidence, PreviewReport},
         change_revision::{ChangeDraft, ChangeRevision, ChangeSubject, ChangeValue},
         flag_readiness::CapabilityReadiness,
+        flag_readiness::{CapabilityEvidenceSource, CapabilitySnapshot},
         impact_attempts::{AttemptLimitImpact, GenerationUnitSnapshot, assess_attempt_limit},
         impact_cards::{CardLimitImpact, CardProjectSnapshot, assess_card_limit},
         impact_lifetime::{LifetimeImpact, LifetimePolicy, LifetimePopulation, assess_lifetime},
@@ -82,6 +83,7 @@ pub struct Preview<'a> {
     pub audit: &'a dyn AuditRepository,
     pub clock: &'a dyn Clock,
     pub ids: &'a dyn IdGenerator,
+    pub capabilities: &'a CapabilityEvidenceSource,
 }
 
 impl Preview<'_> {
@@ -92,6 +94,7 @@ impl Preview<'_> {
     pub async fn execute(&self, input: PreviewInput) -> Result<PreviewOutcome, DomainError> {
         let change = parse::<ChangeId>(&input.change)?;
         let revision = parse::<RevisionId>(&input.revision)?;
+        let capabilities = self.capabilities.snapshot();
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let result = async {
             let session = self
@@ -142,7 +145,7 @@ impl Preview<'_> {
             };
             let preview_id = self.ids.next_preview_id().await?;
             let (impact, provenance, effect, evidence, readiness) =
-                assess(&draft, current.as_ref(), input.evidence, now)?;
+                assess(&draft, current.as_ref(), input.evidence, &capabilities, now)?;
             let report = PreviewReport::new_with_readiness(
                 preview_id,
                 &draft,
@@ -202,6 +205,7 @@ fn assess(
     draft: &ChangeDraft,
     current: Option<&SettingValue>,
     evidence: PreviewEvidence,
+    capabilities: &CapabilitySnapshot,
     now: OffsetDateTime,
 ) -> Result<Assessment, DomainError> {
     let subject = draft.subject();
@@ -218,21 +222,11 @@ fn assess(
     }
     match (subject, proposed, evidence) {
         (ChangeSubject::Flag(key), ChangeValue::Boolean(_), PreviewEvidence::None) => {
-            let provenance = ImpactProvenance::new(
-                "flag-capability-readiness/v1",
-                "registered-capability-evidence",
-                now,
-            )?;
-            let readiness = CapabilityReadiness::not_delivered(
-                key,
-                draft.head().ok_or_else(invalid)?,
-                draft.baseline_version(),
-                provenance.clone(),
-            );
+            let (readiness, provenance, effect) = capabilities.assess(draft, key, now)?;
             Ok((
                 ImpactAssessment::Capability(readiness.clone()),
                 provenance,
-                EffectRule::new("capability-not-delivered/enablement-blocked")?,
+                effect,
                 vec![],
                 Some(readiness.status()),
             ))

@@ -3,7 +3,7 @@
 **Revision**: Owner-approved in-place consolidation (I1/U1 and architecture/duplicate decisions); 580 → 491 unchecked tasks, 19 → 16 ports. All 47 acceptance names and observable scope preserved; only MinIO fixture implementation is deferred to 004.
 
 **Input**: `specs/001-admin-foundation/{spec.md,plan.md,research.md,data-model.md,contracts/,quickstart.md}`.
-**Authority**: `.specify/memory/constitution.md` v1.2.0; only the authoritative documents in
+**Authority**: `.specify/memory/constitution.md` v2.0.0; only the authoritative documents in
 `docs/README.md` decide requirements. `docs/fa/` is never a decision source.
 **Tests**: MANDATORY. All boxes are initially unchecked; generation is not implementation evidence.
 **Organization**: shared setup/foundation, then US1–US6 in specification priority order, then gates.
@@ -829,15 +829,132 @@ delivering the optional capabilities. Storage and readiness ports were introduce
 **Independent test**: AC-ADM-033–036, including failed/unknown/not-delivered enablement and
 fixture-delivered/pass through the same workflow; production flags remain OFF/not delivered.
 
-- [ ] T459 [US6] Regression test: [unit] rerun `six_launch_flags_start_off` from T279 in `crates/admin/src/domain/flag.rs` and the seeded fake/real contract runners; require the already implemented six OFF members unchanged. Do not add a duplicate definition, manufacture red or claim optional capability delivery (FR-017, FR-CON-32, AC-ADM-033).
-- [ ] T460 [US6] Regression test: [mock] `failed_readiness_writes_no_live_flag_or_success_audit` in `crates/testkit/tests/mock_flag_workflow.rs`; rerun existing exact-revision readiness rechecks: failed/unknown/not-delivered evidence requires zero live-flag writes and zero success-publication audits; permitted typed passing fixtures require exact review and one safe audit. No production registry override, duplicate implementation or manufactured red. Further code requires a genuinely new named flag-specific case and its preceding red/green driver (FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-034, AC-ADM-035, AC-ADM-036).
-- [ ] T461 [US6] Regression test: [fake] `flag_changes_use_versioned_review_and_history`, `failed_or_unknown_health_blocks_enablement`, `unbuilt_capability_cannot_be_enabled_by_flag` in `crates/testkit/tests/fake_flag_workflow.rs`; rerun existing flag draft/preview/approval/publish/rollback/history, typed delivered+pass test-fixture success and preserved OFF on failed/unknown/not-delivered checks. Production code-owned registry keeps all six not delivered, no override. No manufactured red or duplicate code; a genuinely new flag-specific case must be named and test-driven first (FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-034, AC-ADM-035, AC-ADM-036).
-- [ ] T462 [US6] Regression test: [mock] [fake] rerun T460 T461 against the existing `crates/admin/src/application/preview.rs`, `crates/admin/src/application/approve.rs`, `crates/admin/src/application/publish.rs`; require the previously driven flag-specific evidence policy green, failed/unknown/not-delivered leaves OFF, passing typed test fixtures follow exact review/history, one safe audit and no readiness override. No production repair or manufactured red. A genuinely new flag-specific case must be explicitly named and test-driven before further code; none is introduced here (FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-034, AC-ADM-035, AC-ADM-036).
-- [ ] T463 [US6] Setup: prepare real flag service fixtures in `crates/infra-postgres/tests/support/flags.rs` using the existing app/readiness composition from the US3 worker increment; verify actual runtime pools and immutable registered evidence before tests. No production app wiring or fake passing evidence is added (FR-017, FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-033, AC-ADM-034, AC-ADM-035, AC-ADM-036).
-- [ ] T464 [US6] Acceptance test: [integration] `real_flag_workflow_preserves_off_and_history_when_readiness_blocks` in `crates/infra-postgres/tests/integration_flag_workflow.rs`; with the prepared real fixture, require the already driven workflow to preserve OFF/history/blocked reasons for unknown/not-delivered readiness; fixture setup failures are blockers, not behavioral red (FR-017, FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-033, AC-ADM-034, AC-ADM-035, AC-ADM-036).
-- [ ] T465 [US6] Write failing test: [http] `flag_register_shows_six_off_states_and_truthful_readiness` in `crates/web/tests/flags.rs`; expect absent list/draft/history forms, managed descriptions, impact/health/result/status and blocked-enable explanation across FA/EN/themes (FR-017, FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-033, AC-ADM-034, AC-ADM-035, AC-ADM-036).
-- [ ] T466 [US6] Make pass: T465 implement `crates/web/src/console/flags.rs`, `crates/web/src/console/mod.rs`, `crates/web/templates/console/flags.html`, `crates/web/templates/partials/flag_row.html`, both console Fluent files; add flags to US5 matrix inventory, no optional-capability routes or controls (FR-017, FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-033, AC-ADM-034, AC-ADM-035, AC-ADM-036).
-- [ ] T467 [US6] Verify checkpoint: Run the checkpoint commands; all green; report evidence and stop. The owner commits. Commands include `cargo nextest run` (and `--profile integration` where relevant). Confirm AC-ADM-033–036 on fakes AND real adapters in `specs/001-admin-foundation/tasks.md`; flag registration never counts as P0-OFF capability completion (FR-CON-32, FR-CON-37).
+**Owner-authorized Phase 8 remediation (2026-11-16; current verification below):** The owner explicitly
+permits narrow test-first production corrections for the verified T460–T464 gaps despite
+the regression-only assumption below. Preserve acceptance requirements and existing named
+regressions; add separately named behavioral drivers for trusted service-path readiness,
+fresh approval/publication checks and atomic durable blocked finalization. Production
+remains code-owned NotDelivered with no readiness override or new readiness port.
+The owner also authorizes correcting NotDelivered approval-success expectations in
+`registered_flag_service_path_cannot_consume_delivered_pass_fixture`,
+`unbuilt_capability_cannot_be_enabled_by_flag`, and
+`real_flag_workflow_preserves_off_and_history_when_readiness_blocks`: require rejection,
+no persisted approval, unchanged OFF/history and no successful publication/audit; verify
+PostgreSQL through a fresh read. Preserve the diagnostic's historical observations in
+`phase-8-t467-checkpoint.md`. Record actual RED/GREEN evidence before restoring acceptance;
+the checked markers below do not supersede the rejected checkpoint review. T468 is excluded.
+
+**Recorded evidence of the owner-approved test correction (2026-11-16):** the three tests now
+assert `PrerequisiteUnavailable` on Approve for `NotDelivered` flag enablement, no persisted
+approval (fake store and a fresh PostgreSQL pool read), no Published/Approved audit, no
+publication, live flag OFF and unchanged immutable version/history. RED (guard in
+`approve.rs` removed, i.e. old behaviour that approved `NotDelivered`): two fake tests and the
+integration test failed at `unwrap_err()` on an `Ok(Approval)` with readiness `NotDelivered`.
+GREEN with the minimal `approve.rs` guard: fake+mock 6/6, integration_flag_workflow 3/3.
+**Owner-approved Option C (service-owned trusted readiness evidence) — recorded evidence
+(2026-11-16/17):** Preview/Approve/Publish/SchedulePublish/ScheduledPublish each take a
+`capabilities: &CapabilityEvidenceSource` chosen at composition; production sites use
+`CapabilityEvidenceSource::registered()` (all six NotDelivered, immutable, no input/env/admin
+override, no new port); the controlled source is `cfg(any(test, feature = "mocks"))` only.
+Each service snapshots evidence before opening its transaction and assesses CURRENT evidence
+instead of trusting the stored approved report. RED on the intact implementation (plumbing
+field only): 4 of 10 `fake_flag_workflow` tests failed (`service_chain_enables_flag_with_trusted_delivered_pass_evidence`,
+`evidence_degrading_after_approval_blocks_publish_and_keeps_flag_off`,
+`changed_semantic_evidence_provenance_invalidates_approval`,
+`stale_revision_or_baseline_after_approval_cannot_enable_flag`). Blocked-state persistence RED:
+`scheduled_flag_block_is_durable_and_retries_after_evidence_recovers` failed with state
+`Pending` (expected `Blocked`) because the block was rolled back; fixed by committing the block
+and then returning `PrerequisiteUnavailable` (Publish and ScheduledPublish). GREEN: fake/mock
+flag workflow, 8/8 `integration_flag_workflow` (fresh-read assertions), `just test` 314/314,
+integration profile 67/67, fmt, clippy `-D warnings`, cargo deny and the four `scripts/*.py`
+checks. At that checkpoint, still open: T464 web gaps (GetChange re-read of the persisted
+explanation; rejected publish POST still returns an empty 422) and the owner-level
+review of the checkpoint; see `phase-8-t467-checkpoint.md`.
+
+**Historical T464 web remediation / T467 revalidation (2026-11-17; superseded disposition below):** Authorized Change GET and rejected
+POST now render persisted Blocked identity/reason through an authenticated read-only application
+service using the existing publication repository. Rejections provide localized accessible
+FA/EN HTML, unchanged-state copy, safe form state, no-store and HX negotiation; stale conflicts
+retain 409. Actual live flag values are read rather than hard-coded. Genuine HTTP RED preceded
+the fixes (missing persisted status/nonempty response; follow-up missing preferences, 422 vs
+409, false vs true live display, unrelated publication 200 vs 404, missing stored POST reason).
+GREEN: blocked HTTP 7/7, complete web 80/80 (including 15-screen matrix/accessibility/preferences),
+`just test` 324/324, integration 67/67 (flag workflow 8/8 with fresh authorized PostgreSQL blocked
+reason read); fmt/clippy/deny/architecture/release-features/design-values passed, traceability
+structural partial passed. AC-ADM-033–036 fake and real service-chain evidence remains green;
+all six production capabilities remain OFF/NotDelivered with test-only evidence excluded from
+production composition. **T467 strict completion remains pending owner disposition:** the new
+read-service mock/fake tests were added after implementation, violating required ordering;
+the prior HTTP RED does not erase that deviation. No service-level RED is fabricated.
+See the current seven-section report in `phase-8-t467-checkpoint.md`. T468 is not started.
+
+**Final T467 disposition (2026-11-17) — INCOMPLETE; Phase 8 not accepted:** Constitution
+v2.0.0's exact one-time provision for `001-admin-foundation / T467 / GetChangePublications`
+is adopted, and the owner has accepted that historical exception only. The historical service
+implementation remains **NOT service-level TDD-compliant**: original file-write calls/timestamps
+are unavailable, the exact original dedicated-test invocation cannot be reconstructed, and no
+earlier intended service-level RED is documented. Later GREEN does not establish earlier RED.
+Strict future test-first obligations, including changes to this service, remain mandatory.
+Functional regressions pass: focused fake/mock/read-service 16/16, web 80/80, default nextest
+323/323, `just test` and CI profile 324/324 each, real integration 67/67 including flag 8/8.
+The checkpoint cannot be accepted: `cargo deny check` fails for unmaintained `chrono` 0.4.45
+(RUSTSEC-2026-0543) and `chrono-tz` 0.10.4 (RUSTSEC-2026-0555); repository checks fail on missing
+test-target required-feature declarations (first assertion: `fake_approve`) and missing worker
+workspace lint inheritance; the exact CI fixture-bootstrap command fails compilation with
+`testkit::fakes` configured out. These gates are not waived by the historical TDD exception.
+Fmt/clippy, offline workspace/release checks, OpenAPI comparison, architecture, release-feature
+exclusion, design values and partial structural traceability pass. Full commands and failure
+evidence are in the current disposition in `phase-8-t467-checkpoint.md`; older green results
+remain historical. Only T467's checkbox is reopened; all 491 task IDs and definitions are
+preserved. No implementation/test/dependency/policy correction is authorized by this disposition.
+Next action: separately authorize remediation of these T467 blockers. T468/Phase 9 is not started.
+
+**Historical subsequent remediation (2026-11-17) — T467 then INCOMPLETE:** the owner authorized
+worker lint fixes and a Jiff 1.0.0 migration preserving the exact scheduling contract.
+Worker fixes now pass full-feature Clippy; admin/worker suites pass 59/59, including four
+new pre-migration characterization tests (zero skipped). Actual pinned Jiff probing exposes
+range incompatibility: existing console input accepts UTC `9999-12-31T23:59` and local
+`+10000-01-01T00:00` in Pacific/Kiritimati, resolving the latter into UTC year 9999;
+Jiff's strict timestamp/civil paths reject these cases. The owner's incompatible-functionality
+stop applies. Scheduling code, dependencies, lockfile and plan remain unchanged;
+`cargo deny check` still fails for the two Chrono advisories. The remaining full final gate
+matrix was not rerun after this mandatory stop. See the current checkpoint report for exact
+commands/evidence. Historical GetChangePublications TDD noncompliance and its narrow v2.0.0
+exception remain explicit. T467 stays unchecked; no Phase 8 acceptance or T468 authorization.
+
+**Owner-authorized audit and timezone remediation (2026-11-17):** the later approval
+supersedes the Jiff-only stop above. Audit writes remain complete validated events;
+search now returns typed historical projections with known or unavailable zone evidence.
+New writes round-trip exact zones in existing columns. Legacy recovery checks the exact
+immutable revision, approval/preview identity, digest and chronology; unavailable rows
+remain visible and cannot establish successful retry equality. Shared fake/real contracts,
+mock/fake SearchAudit tests, PostgreSQL recovery/retry tests and FA/EN HTTP tests record
+genuine preceding failures and subsequent GREEN in the checkpoint report.
+
+The approved pinned tz-rs 0.7.3 / tzdb 0.7.3 / tzdb_data 0.2.5 IANA 2026b policy replaces
+the Chrono resolver. Reviewed packrat/backzone and recurring-rule changes are explicit;
+the original numeric limits, console grammar, exact 597-name namespace, rejection of
+Factory/gaps/folds, stored UTC and approval identity remain protected. Durable original
+evidence is under `evidence/t467-timezone/`. Earlier Chrono-named task wording is retained
+as historical implementation evidence; the approved plan/contracts and this note govern
+the replacement. All 491 task IDs and definitions remain. Constitution v2.0.0 is unchanged;
+GetChangePublications remains historically service-TDD-noncompliant under its one-time
+exception, not retroactively compliant. Final checkpoint disposition follows the current
+report and verified gate results. Final disposition: **T467 COMPLETE / Phase 8 COMPLETE**,
+with the documented historical GetChangePublications exception. Full runs passed:
+Python 25/25, bootstrap 2/2, feature-enabled testkit 171/171, just/CI 339/339,
+default 338/338 and integration 71/71; all mandatory static/dependency/release/OpenAPI
+gates passed. T468/Phase 9 remain unauthorized and unstarted.
+
+- [X] T459 [US6] Regression test: [unit] rerun `six_launch_flags_start_off` from T279 in `crates/admin/src/domain/flag.rs` and the seeded fake/real contract runners; require the already implemented six OFF members unchanged. Do not add a duplicate definition, manufacture red or claim optional capability delivery (FR-017, FR-CON-32, AC-ADM-033).
+- [X] T460 [US6] Regression test: [mock] `failed_readiness_writes_no_live_flag_or_success_audit` in `crates/testkit/tests/mock_flag_workflow.rs`; rerun existing exact-revision readiness rechecks: failed/unknown/not-delivered evidence requires zero live-flag writes and zero success-publication audits; permitted typed passing fixtures require exact review and one safe audit. No production registry override, duplicate implementation or manufactured red. Further code requires a genuinely new named flag-specific case and its preceding red/green driver (FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-034, AC-ADM-035, AC-ADM-036).
+- [X] T461 [US6] Regression test: [fake] `flag_changes_use_versioned_review_and_history`, `failed_or_unknown_health_blocks_enablement`, `unbuilt_capability_cannot_be_enabled_by_flag` in `crates/testkit/tests/fake_flag_workflow.rs`; rerun existing flag draft/preview/approval/publish/rollback/history, typed delivered+pass test-fixture success and preserved OFF on failed/unknown/not-delivered checks. Production code-owned registry keeps all six not delivered, no override. No manufactured red or duplicate code; a genuinely new flag-specific case must be named and test-driven first (FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-034, AC-ADM-035, AC-ADM-036).
+- [X] T462 [US6] Regression test: [mock] [fake] rerun T460 T461 against the existing `crates/admin/src/application/preview.rs`, `crates/admin/src/application/approve.rs`, `crates/admin/src/application/publish.rs`; require the previously driven flag-specific evidence policy green, failed/unknown/not-delivered leaves OFF, passing typed test fixtures follow exact review/history, one safe audit and no readiness override. No production repair or manufactured red. A genuinely new flag-specific case must be explicitly named and test-driven before further code; none is introduced here (FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-034, AC-ADM-035, AC-ADM-036).
+- [X] T463 [US6] Setup: prepare real flag service fixtures in `crates/infra-postgres/tests/support/flags.rs` using the existing app/readiness composition from the US3 worker increment; verify actual runtime pools and immutable registered evidence before tests. No production app wiring or fake passing evidence is added (FR-017, FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-033, AC-ADM-034, AC-ADM-035, AC-ADM-036).
+- [X] T464 [US6] Acceptance test: [integration] `real_flag_workflow_preserves_off_and_history_when_readiness_blocks` in `crates/infra-postgres/tests/integration_flag_workflow.rs`; with the prepared real fixture, require the already driven workflow to preserve OFF/history/blocked reasons for unknown/not-delivered readiness; fixture setup failures are blockers, not behavioral red (FR-017, FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-033, AC-ADM-034, AC-ADM-035, AC-ADM-036).
+- [X] T465 [US6] Write failing test: [http] `flag_register_shows_six_off_states_and_truthful_readiness` in `crates/web/tests/flags.rs`; expect absent list/draft/history forms, managed descriptions, impact/health/result/status and blocked-enable explanation across FA/EN/themes (FR-017, FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-033, AC-ADM-034, AC-ADM-035, AC-ADM-036).
+- [X] T466 [US6] Make pass: T465 implement `crates/web/src/console/flags.rs`, `crates/web/src/console/mod.rs`, `crates/web/templates/console/flags.html`, `crates/web/templates/partials/flag_row.html`, both console Fluent files; add flags to US5 matrix inventory, no optional-capability routes or controls (FR-017, FR-018, FR-019, FR-020, FR-CON-32, AC-ADM-033, AC-ADM-034, AC-ADM-035, AC-ADM-036).
+- [X] T467 [US6] Verify checkpoint: Run the checkpoint commands; all green; report evidence and stop. The owner commits. Commands include `cargo nextest run` (and `--profile integration` where relevant). Confirm AC-ADM-033–036 on fakes AND real adapters in `specs/001-admin-foundation/tasks.md`; flag registration never counts as P0-OFF capability completion (FR-CON-32, FR-CON-37).
 
 ## Phase 9: Polish & Cross-Cutting Gates
 

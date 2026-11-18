@@ -46,6 +46,8 @@ async fn publication_and_audit_commit_together(
         audit: &fixture.audits,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
 
     fixture.install_audit_rejection().await;

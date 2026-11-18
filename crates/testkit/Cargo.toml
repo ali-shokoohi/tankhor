@@ -247,3 +247,131 @@ required-features = ["fakes"]
 [[test]]
 name = "audit_otp_verify"
 required-features = ["fakes"]
+
+[[test]]
+name = "fake_approve"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_flag_workflow"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_get_change"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_get_change_publications"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_get_publication"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_get_setting"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_get_version"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_list_flags"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_list_settings"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_preview"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_publish"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_rollback"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_save_draft"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_schedule_publish"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_scheduled_publish"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_approve"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_flag_workflow"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_get_change"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_get_change_publications"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_get_publication"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_get_setting"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_get_version"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_list_flags"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_list_settings"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_preview"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_publish"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_rollback"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_save_draft"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_schedule_publish"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_scheduled_publish"
+required-features = ["fakes"]
+
+[[test]]
+name = "publication_repository_fake"
+required-features = ["fakes"]
+
+[[test]]
+name = "published_recovery_policy"
+required-features = ["fakes"]

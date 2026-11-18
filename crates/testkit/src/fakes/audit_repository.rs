@@ -38,6 +38,17 @@ impl AuditRepository for FakeAuditRepository {
             if self.fail_next_append.swap(false, Ordering::SeqCst) {
                 return Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable));
             }
+            if let Some(existing) = state
+                .historical_audit_entries
+                .values()
+                .find(|row| row.id() == entry.id() || row.event_key() == entry.event_key())
+            {
+                return if recover(existing.clone(), state) == entry {
+                    Ok(())
+                } else {
+                    Err(DomainError::conflict(ErrorCode::IdempotencyConflict))
+                };
+            }
             if let Some(existing) = state.audit_entries.values().find(|existing| {
                 existing.id() == entry.id() || existing.event_key() == entry.event_key()
             }) {
@@ -58,6 +69,15 @@ impl AuditRepository for FakeAuditRepository {
             let mut entries: Vec<_> = state
                 .audit_entries
                 .values()
+                .cloned()
+                .map(admin::domain::audit::AuditReadEntry::from)
+                .chain(
+                    state
+                        .historical_audit_entries
+                        .values()
+                        .cloned()
+                        .map(|entry| recover(entry, state)),
+                )
                 .filter(|entry| {
                     filter.actor().is_none_or(|value| entry.actor() == value)
                         && filter.action().is_none_or(|value| entry.action() == value)
@@ -74,7 +94,6 @@ impl AuditRepository for FakeAuditRepository {
                             (entry.occurred_at(), entry.id()) > (cursor.occurred_at, cursor.id)
                         })
                 })
-                .cloned()
                 .collect();
             entries.sort_by_key(|entry| (entry.occurred_at(), entry.id()));
             let limit = usize::from(query.limit());
@@ -91,4 +110,24 @@ impl AuditRepository for FakeAuditRepository {
             Ok(AuditPage { entries, next })
         })
     }
+}
+
+fn recover(
+    entry: admin::domain::audit::AuditReadEntry,
+    state: &super::store::FakeState,
+) -> admin::domain::audit::AuditReadEntry {
+    use admin::domain::audit::{AuditMetadata, Subject};
+    let Subject::Change(change) = entry.subject() else {
+        return entry;
+    };
+    let AuditMetadata::Schedule(evidence) = entry.metadata() else {
+        return entry;
+    };
+    let (Some(draft), Some(approval)) = (
+        state.changes.get(&change),
+        state.approvals.get(&evidence.approval_id),
+    ) else {
+        return entry;
+    };
+    entry.recover_schedule_zone(draft, approval)
 }

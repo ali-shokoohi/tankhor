@@ -52,6 +52,35 @@ async fn audit_search_authorizes_before_read_and_never_writes() {
     }
 }
 
+#[tokio::test]
+async fn search_projects_known_schedule_zone_evidence_without_writes() {
+    drive("schedule").await;
+}
+
+fn scheduled_entry() -> AuditEntry {
+    let mut input = AuditInput {
+        id: entry().id(),
+        event_key: entry().event_key(),
+        actor: Some(entry().actor()),
+        action: Some(AuditAction::Scheduled),
+        subject: Some(Subject::Change(
+            "019a53a0-0000-7000-8000-000000000030".parse().unwrap(),
+        )),
+        occurred_at: Some(fixture::now()),
+        reason: Some(ReasonCode::ChangeScheduled),
+        metadata: AuditMetadata::None,
+    };
+    input.metadata = AuditMetadata::Schedule(admin::domain::audit::ScheduleMetadata::new(
+        "019a53a0-0000-7000-8000-000000000031".parse().unwrap(),
+        "019a53a0-0000-7000-8000-000000000032".parse().unwrap(),
+        admin::domain::scheduled_time::ScheduledTime::authorized_execution(
+            fixture::now() + Duration::HOUR,
+            "Europe/Berlin".into(),
+        ),
+    ));
+    AuditEntry::try_from(input).unwrap()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "strict authorization-before-search and read-only transaction ordering across refusals"
@@ -61,7 +90,8 @@ async fn drive(scenario: &str) {
     let query_valid = !matches!(scenario, "cursor" | "limit");
     let session_present = scenario != "missing_session";
     let admin_present = scenario != "missing_admin";
-    let authorized = scenario == "valid";
+    let scheduled = scenario == "schedule";
+    let authorized = scenario == "valid" || scheduled;
     let events = Arc::new(Mutex::new(Vec::new()));
     let store = StoreId::new();
     let mut uow = MockUnitOfWork::new();
@@ -119,10 +149,21 @@ async fn drive(scenario: &str) {
                 query.filter().actor(),
                 Some(Actor::Admin(fixture::admin(1).id()))
             );
-            assert_eq!(query.filter().action(), Some(AuditAction::SignedIn));
+            assert_eq!(
+                query.filter().action(),
+                Some(if scheduled {
+                    AuditAction::Scheduled
+                } else {
+                    AuditAction::SignedIn
+                })
+            );
             assert_eq!(
                 query.filter().subject(),
-                Some(Subject::Admin(fixture::admin(1).id()))
+                Some(if scheduled {
+                    scheduled_entry().subject()
+                } else {
+                    Subject::Admin(fixture::admin(1).id())
+                })
             );
             assert_eq!(query.filter().from(), Some(fixture::now()));
             assert_eq!(
@@ -139,7 +180,11 @@ async fn drive(scenario: &str) {
             assert_eq!(query.limit(), 2);
             log.lock().unwrap().push("search");
             Ok(AuditPage {
-                entries: vec![entry()],
+                entries: vec![if scheduled {
+                    scheduled_entry().into()
+                } else {
+                    entry().into()
+                }],
                 next: Some(AuditCursor {
                     occurred_at: entry().occurred_at(),
                     id: entry().id(),
@@ -158,8 +203,16 @@ async fn drive(scenario: &str) {
     .execute(SearchAuditInput {
         actor: fixture::digest(),
         filter_actor: Some(Actor::Admin(fixture::admin(1).id())),
-        action: Some(AuditAction::SignedIn),
-        subject: Some(Subject::Admin(fixture::admin(1).id())),
+        action: Some(if scheduled {
+            AuditAction::Scheduled
+        } else {
+            AuditAction::SignedIn
+        }),
+        subject: Some(if scheduled {
+            scheduled_entry().subject()
+        } else {
+            Subject::Admin(fixture::admin(1).id())
+        }),
         from: Some(fixture::now()),
         until: Some(fixture::now() + Duration::MINUTE),
         cursor: Some(if scenario == "cursor" {
@@ -178,7 +231,25 @@ async fn drive(scenario: &str) {
         let page = result.unwrap();
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].id, entry().id());
-        assert_eq!(page.entries[0].action, AuditAction::SignedIn);
+        assert_eq!(
+            page.entries[0].action,
+            if scheduled {
+                AuditAction::Scheduled
+            } else {
+                AuditAction::SignedIn
+            }
+        );
+        if scheduled {
+            let AuditMetadata::Schedule(evidence) = &page.entries[0].metadata else {
+                panic!("schedule evidence missing")
+            };
+            assert_eq!(
+                evidence.zone,
+                admin::domain::audit::ZoneEvidence::Known(
+                    admin::domain::audit::AuditZone::parse("Europe/Berlin".into()).unwrap()
+                )
+            );
+        }
         assert_eq!(page.next, Some(page.entries[0].cursor.clone()));
     }
     let mut expected = Vec::new();

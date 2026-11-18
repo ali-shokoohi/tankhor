@@ -121,6 +121,8 @@ fn service<'a>(
         audit: &fixture.audits,
         clock,
         ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     }
 }
 
@@ -172,6 +174,8 @@ async fn scheduled_publish_real_security_epoch_control_and_cancellation(
         audit: &fresh_audits,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let cancelled = fresh_service.execute(restored.id()).await.unwrap();
     assert_eq!(cancelled.state(), PublicationState::Cancelled);

@@ -7,6 +7,7 @@ use crate::{
     domain::{
         audit::{Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, ReasonCode, Subject},
         change_revision::{ChangeSubject, ChangeValue},
+        flag_readiness::CapabilityEvidenceSource,
         publication::{PublicationDecision, PublicationRequest, PublicationState},
         settings::SettingValue,
     },
@@ -41,6 +42,7 @@ pub struct ScheduledPublish<'a> {
     pub audit: &'a dyn AuditRepository,
     pub clock: &'a dyn Clock,
     pub ids: &'a dyn IdGenerator,
+    pub capabilities: &'a CapabilityEvidenceSource,
 }
 
 impl ScheduledPublish<'_> {
@@ -77,6 +79,7 @@ impl ScheduledPublish<'_> {
         publication_id: PublicationId,
     ) -> Result<PublicationRequest, DomainError> {
         let now = self.clock.now().await?;
+        let capabilities = self.capabilities.snapshot();
 
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let result = async {
@@ -152,6 +155,7 @@ impl ScheduledPublish<'_> {
                 .latest_preview(&mut tx, request.change_id(), head_rev.id())
                 .await?
                 .ok_or_else(|| DomainError::conflict(ErrorCode::StaleRevision))?;
+            let report = capabilities.current_report(&draft, &report, now)?;
 
             // Evaluate execution (pure domain logic).
             let decision = locked.evaluate_execution(
@@ -243,8 +247,7 @@ impl ScheduledPublish<'_> {
                 }
                 PublicationDecision::Blocked(reason) => {
                     let expected = ExpectedPublicationState::from_request(&locked);
-                    self.publications.block(&mut tx, expected, reason).await?;
-                    Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable))
+                    Ok(self.publications.block(&mut tx, expected, reason).await?)
                 }
                 PublicationDecision::Cancelled(reason) => {
                     let expected = ExpectedPublicationState::from_request(&locked);
@@ -288,6 +291,9 @@ impl ScheduledPublish<'_> {
         match result {
             Ok(output) => {
                 self.uow.commit(tx).await?;
+                if output.state() == PublicationState::Blocked {
+                    return Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable));
+                }
                 Ok(output)
             }
             Err(e) => {

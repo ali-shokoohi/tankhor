@@ -4,8 +4,8 @@ use std::str::FromStr;
 
 use admin::domain::admin_state::Eligibility;
 use admin::domain::audit::{
-    Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, DraftMetadata, Factor,
-    PreviewMetadata, ReasonCode, Subject,
+    Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, AuditReadEntry, AuditZone,
+    DraftMetadata, Factor, PreviewMetadata, ReasonCode, ScheduleEvidence, Subject, ZoneEvidence,
 };
 use admin::domain::change_hash::RevisionDigest;
 use admin::domain::change_revision::ChangeValue;
@@ -29,6 +29,51 @@ impl PostgresAuditRepository {
     #[must_use]
     pub const fn new(uow: PostgresUnitOfWork) -> Self {
         Self { uow }
+    }
+
+    async fn recover(
+        &self,
+        tx: &mut TxHandle,
+        entry: AuditReadEntry,
+    ) -> Result<AuditReadEntry, DomainError> {
+        use admin::ports::change_repository::ChangeRepository;
+        let Subject::Change(change) = entry.subject() else {
+            return Ok(entry);
+        };
+        let AuditMetadata::Schedule(evidence) = entry.metadata() else {
+            return Ok(entry);
+        };
+        if evidence.zone != ZoneEvidence::Unavailable {
+            return Ok(entry);
+        }
+        let verified: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM change_approvals a
+             JOIN change_previews p ON p.id = a.preview_id AND p.change_id = a.change_id AND p.revision_id = a.revision_id
+             JOIN change_revisions r ON r.id = a.revision_id AND r.change_id = a.change_id
+             WHERE a.id = $1 AND a.change_id = $2 AND a.revision_id = $3
+               AND r.scheduled_at = $4 AND r.created_at <= p.assessed_at
+               AND p.assessed_at <= a.approved_at AND a.approved_at <= $5
+               AND r.version_hash = p.version_hash
+               AND a.setting_key IS NOT DISTINCT FROM p.setting_key
+               AND a.flag_key IS NOT DISTINCT FROM p.flag_key
+               AND r.setting_key IS NOT DISTINCT FROM p.setting_key
+               AND r.flag_key IS NOT DISTINCT FROM p.flag_key
+               AND a.baseline_setting_version IS NOT DISTINCT FROM p.baseline_setting_version
+               AND a.baseline_flag_version IS NOT DISTINCT FROM p.baseline_flag_version)"
+        ).bind(evidence.approval_id.as_uuid()).bind(change.as_uuid()).bind(evidence.revision_id.as_uuid())
+            .bind(evidence.scheduled_at).bind(entry.occurred_at())
+            .fetch_one(self.uow.readable_connection(tx)?).await.map_err(|error| map_sql(&error))?;
+        if !verified {
+            return Ok(entry);
+        }
+        let changes = crate::change_repository::PostgresChangeRepository::new(self.uow.clone());
+        let Some(approval) = changes.approval(tx, evidence.approval_id).await? else {
+            return Ok(entry);
+        };
+        let Some(draft) = changes.draft(tx, change).await? else {
+            return Ok(entry);
+        };
+        Ok(entry.recover_schedule_zone(&draft, &approval))
     }
 }
 
@@ -106,8 +151,8 @@ impl AuditRepository for PostgresAuditRepository {
                 .into_iter()
                 .next()
                 .expect("length checked")
-                .into_entry()?;
-            if persisted == entry {
+                .into_read_entry()?;
+            if self.recover(tx, persisted).await? == entry {
                 return Ok(());
             }
         }
@@ -171,9 +216,16 @@ impl AuditRepository for PostgresAuditRepository {
         };
         let entries = rows
             .into_iter()
-            .map(AuditRow::into_entry)
+            .map(AuditRow::into_read_entry)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(AuditPage { entries, next })
+        let mut recovered = Vec::with_capacity(entries.len());
+        for entry in entries {
+            recovered.push(self.recover(tx, entry).await?);
+        }
+        Ok(AuditPage {
+            entries: recovered,
+            next,
+        })
     }
 }
 
@@ -284,6 +336,8 @@ impl From<&AuditEntry> for InsertValues {
                 values.revision_id = Some(metadata.revision_id().as_uuid());
                 values.approval_id = Some(metadata.approval_id().as_uuid());
                 values.scheduled_at = Some(metadata.scheduled_at().utc());
+                values.draft_scheduled_at = Some(metadata.scheduled_at().utc());
+                values.draft_scheduled_zone = Some(metadata.scheduled_at().zone().to_owned());
             }
             AuditMetadata::Rollback(metadata) => {
                 values.revision_id = Some(metadata.new_revision_id().as_uuid());
@@ -328,6 +382,46 @@ struct AuditRow {
 }
 
 impl AuditRow {
+    fn into_read_entry(self) -> Result<AuditReadEntry, DomainError> {
+        if self.action != "scheduled" {
+            return self.into_entry().map(Into::into);
+        }
+        if self.actor_type != "admin" || self.subject_type != "change" {
+            return Err(unavailable());
+        }
+        let scheduled_at = self.scheduled_at.ok_or_else(unavailable)?;
+        let zone = if self.draft_scheduled_at == Some(scheduled_at) {
+            self.draft_scheduled_zone
+                .and_then(|value| AuditZone::parse(value).ok())
+                .map_or(ZoneEvidence::Unavailable, ZoneEvidence::Known)
+        } else {
+            ZoneEvidence::Unavailable
+        };
+        AuditReadEntry::historical_schedule(
+            &AuditInput {
+                id: audit_id(self.id)?,
+                event_key: audit_id(self.event_key)?,
+                actor: Some(Actor::Admin(admin_id(self.actor_id)?)),
+                action: Some(AuditAction::Scheduled),
+                subject: Some(Subject::Change(
+                    ChangeId::try_new(self.subject_id).map_err(|_| unavailable())?,
+                )),
+                occurred_at: Some(self.occurred_at),
+                reason: Some(ReasonCode::from_str(&self.reason_code)?),
+                metadata: AuditMetadata::None,
+            },
+            ScheduleEvidence {
+                revision_id: revision_id(self.revision_id.ok_or_else(unavailable)?)?,
+                approval_id: kernel::ids::ApprovalId::try_new(
+                    self.approval_id.ok_or_else(unavailable)?,
+                )
+                .map_err(|_| unavailable())?,
+                scheduled_at,
+                zone,
+            },
+        )
+    }
+
     #[allow(clippy::too_many_lines)]
     fn into_entry(self) -> Result<AuditEntry, DomainError> {
         if self.actor_type != "admin" {
@@ -423,7 +517,7 @@ impl AuditRow {
                         .map_err(|_| unavailable())?,
                     admin::domain::scheduled_time::ScheduledTime::authorized_execution(
                         self.scheduled_at.ok_or_else(unavailable)?,
-                        "Asia/Tehran".to_owned(),
+                        self.draft_scheduled_zone.ok_or_else(unavailable)?,
                     ),
                 ))
             }

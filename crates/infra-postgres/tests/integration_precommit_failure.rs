@@ -73,6 +73,8 @@ async fn crash_before_commit_leaves_no_live_change(
         audit: &fixture.audits,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
 
     assert!(service.execute(request.id()).await.is_err());

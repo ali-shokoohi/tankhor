@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ heading }}</title>
+  {% include "../partials/foundation_head.html" %}
+</head>
+<body class="tk-console">
+  {% include "../partials/foundation_chrome.html" %}
+  <main id="main-content" class="tk-shell-main" tabindex="-1">
+    <h1>{{ heading }}</h1>
+    <p>{{ intro }}</p>
+    {% match error %}
+    {% when Some with (err) %}
+    <p class="tk-conflict-error" id="flag-draft-error" role="alert">{{ err }}</p>
+    {% when None %}
+    {% endmatch %}
+    <ul class="tk-flag-list">
+      {% for row in rows %}{% include "../partials/flag_row.html" %}{% endfor %}
+    </ul>
+  </main>
+</body>
+</html>

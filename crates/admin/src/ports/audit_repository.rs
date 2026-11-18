@@ -115,7 +115,7 @@ impl AuditQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditPage {
-    pub entries: Vec<AuditEntry>,
+    pub entries: Vec<crate::domain::audit::AuditReadEntry>,
     pub next: Option<AuditCursor>,
 }
 
@@ -211,7 +211,7 @@ mod tests {
             .withf(move |handle, value| handle.store_id() == store && value == &expected_query)
             .returning(move |_, _| {
                 Ok(AuditPage {
-                    entries: vec![returned.clone()],
+                    entries: vec![returned.clone().into()],
                     next: Some(cursor),
                 })
             });

@@ -6,6 +6,7 @@ pub mod console_access;
 pub mod console_services;
 pub mod enrollment;
 pub mod get_change;
+pub mod get_change_publications;
 pub mod get_enrollment;
 pub mod get_publication;
 pub mod get_setting;

@@ -124,6 +124,7 @@ async fn run_service_preview(
         audit: fixture.services.audit.as_ref(),
         clock: fixture.services.clock.as_ref(),
         ids: fixture.services.ids.as_ref(),
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     preview
         .execute(PreviewInput {

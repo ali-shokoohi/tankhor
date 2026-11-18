@@ -9,7 +9,7 @@ use admin::{
     },
     domain::{
         admin_state::{AdminState, Eligibility, SecurityEpoch},
-        audit::{AuditAction, AuditEntry, Factor, ReasonCode},
+        audit::{AuditAction, Factor, ReasonCode},
         auth_state::BindingDigest,
         change_revision::{ChangeDraft, ChangeSubject, ChangeValue},
         session_state::{SessionInput, SessionState},
@@ -196,6 +196,39 @@ impl RealSettingsFixture {
         .await
     }
 
+    pub async fn fresh_creator_session(&self, at: OffsetDateTime) -> BindingDigest {
+        let digest = BindingDigest::new([0x24; 32]);
+        let mut tx = self
+            .services
+            .uow
+            .begin(TransactionMode::ReadWrite)
+            .await
+            .unwrap();
+        self.services
+            .sessions
+            .insert(
+                &mut tx,
+                SessionRecord {
+                    digest: digest.clone(),
+                    state: SessionState::try_from(SessionInput {
+                        id: id::<SessionId>(504),
+                        admin_id: creator_admin(),
+                        epoch: SecurityEpoch::new(0),
+                        primary_verified: true,
+                        factor: Some(Factor::Passkey),
+                        issued_at: at,
+                        expires_at: at + Duration::minutes(30),
+                        idle_timeout: Duration::minutes(15),
+                    })
+                    .unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        self.services.uow.commit(tx).await.unwrap();
+        digest
+    }
+
     pub async fn save_draft(
         &self,
         actor: BindingDigest,
@@ -332,7 +365,10 @@ impl RealSettingsFixture {
             .expect("count change revisions")
     }
 
-    pub async fn audit_entries(&self, action: AuditAction) -> Vec<AuditEntry> {
+    pub async fn audit_entries(
+        &self,
+        action: AuditAction,
+    ) -> Vec<admin::domain::audit::AuditReadEntry> {
         let mut tx = self
             .services
             .uow

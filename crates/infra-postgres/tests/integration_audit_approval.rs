@@ -43,6 +43,7 @@ async fn audit_approval_matches_committed_action(
         audit: &fixture.services.audit,
         clock: &fixture.services.clock,
         ids: &fixture.services.ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     }
     .execute(PreviewInput {
         actor: creator_session(),
@@ -63,6 +64,7 @@ async fn audit_approval_matches_committed_action(
         audit: &fixture.services.audit,
         clock: &fixture.services.clock,
         ids: &fixture.services.ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let input = ApproveInput {
         actor: creator_session(),

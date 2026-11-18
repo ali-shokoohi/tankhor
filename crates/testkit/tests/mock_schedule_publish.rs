@@ -241,6 +241,8 @@ async fn scheduled_change_blocks_when_live_baseline_changes_port_interactions() 
         audit: &audit,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
 
     let result = service.execute(schedule_input()).await;
@@ -286,6 +288,8 @@ async fn audit_schedule_has_complete_safe_fields_once() {
         audit: &audit,
         clock: &clock,
         ids: &ids,
+
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
 
     let result = service.execute(schedule_input()).await;

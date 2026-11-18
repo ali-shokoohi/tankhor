@@ -10,7 +10,7 @@ use admin::{
     },
     domain::{
         admin_state::{AdminState, Eligibility, SecurityEpoch},
-        audit::{AuditAction, AuditEntry, Factor},
+        audit::{AuditAction, Factor},
         auth_state::{AuthBinding, AuthInput, AuthPurpose, AuthStage, AuthState, BindingDigest},
         credential_state::{CredentialKind, CredentialState},
         otp_state::OtpDigest,
@@ -594,7 +594,10 @@ impl RealAccess {
             .expect("remove injected audit failure");
     }
 
-    pub async fn audit_entries(&self, action: AuditAction) -> Vec<AuditEntry> {
+    pub async fn audit_entries(
+        &self,
+        action: AuditAction,
+    ) -> Vec<admin::domain::audit::AuditReadEntry> {
         let mut tx = self.uow.begin(TransactionMode::ReadOnly).await.unwrap();
         let page = self
             .audit

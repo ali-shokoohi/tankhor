@@ -13,3 +13,6 @@ time.workspace = true
 
 [dev-dependencies]
 testkit = { path = "../testkit", features = ["fakes"] }
+
+[lints]
+workspace = true

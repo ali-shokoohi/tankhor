@@ -133,7 +133,7 @@ impl FromStr for ReasonCode {
 
 /// Allowlisted before/after and attribution; no arbitrary JSON or text payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuditMetadata {
+pub enum AuditMetadata<S = ScheduleMetadata> {
     None,
     Factor(Factor),
     Invitation {
@@ -153,7 +153,7 @@ pub enum AuditMetadata {
     Draft(DraftMetadata),
     Preview(PreviewMetadata),
     Approval(ApprovalMetadata),
-    Schedule(ScheduleMetadata),
+    Schedule(S),
     Rollback(RollbackMetadata),
 }
 
@@ -397,7 +397,9 @@ impl AuditMetadata {
             _ => Err(invalid()),
         }
     }
+}
 
+impl<S> AuditMetadata<S> {
     #[must_use]
     pub const fn executor(&self) -> Option<Executor> {
         match self {
@@ -430,7 +432,7 @@ pub struct AuditInput {
 
 /// Immutable validated event with complete safe attribution.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditEntry {
+pub struct AuditEntry<M = AuditMetadata> {
     id: AuditId,
     event_key: AuditId,
     actor: Actor,
@@ -438,7 +440,7 @@ pub struct AuditEntry {
     subject: Subject,
     occurred_at: OffsetDateTime,
     reason: ReasonCode,
-    metadata: AuditMetadata,
+    metadata: M,
 }
 
 impl TryFrom<AuditInput> for AuditEntry {
@@ -525,8 +527,9 @@ impl TryFrom<AuditInput> for AuditEntry {
             (AuditAction::Approved, Subject::Change(_), AuditMetadata::Approval(_)) => {
                 entry.reason == ReasonCode::ChangeApproval
             }
-            (AuditAction::Scheduled, Subject::Change(_), AuditMetadata::Schedule(_)) => {
+            (AuditAction::Scheduled, Subject::Change(_), AuditMetadata::Schedule(metadata)) => {
                 entry.reason == ReasonCode::ChangeScheduled
+                    && AuditZone::parse(metadata.scheduled_at.zone().to_owned()).is_ok()
             }
             (AuditAction::RollbackCreated, Subject::Change(_), AuditMetadata::Rollback(_)) => {
                 entry.reason == ReasonCode::RollbackCreated
@@ -540,7 +543,7 @@ impl TryFrom<AuditInput> for AuditEntry {
     }
 }
 
-impl AuditEntry {
+impl<M> AuditEntry<M> {
     #[must_use]
     pub const fn id(&self) -> AuditId {
         self.id
@@ -577,8 +580,192 @@ impl AuditEntry {
     }
 
     #[must_use]
-    pub const fn metadata(&self) -> &AuditMetadata {
+    pub const fn metadata(&self) -> &M {
         &self.metadata
+    }
+}
+
+/// A validated exact IANA identifier, retaining its original spelling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditZone(String);
+
+impl AuditZone {
+    /// # Errors
+    /// Rejects identifiers outside the case-sensitive supported IANA inventory.
+    pub fn parse(value: String) -> Result<Self, DomainError> {
+        super::scheduled_time::embedded_zone(&value).ok_or_else(invalid)?;
+        Ok(Self(value))
+    }
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Missing historical evidence is distinct from any timezone identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZoneEvidence {
+    Known(AuditZone),
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleEvidence {
+    pub revision_id: RevisionId,
+    pub approval_id: ApprovalId,
+    pub scheduled_at: OffsetDateTime,
+    pub zone: ZoneEvidence,
+}
+
+pub type AuditReadMetadata = AuditMetadata<ScheduleEvidence>;
+pub type AuditReadEntry = AuditEntry<AuditReadMetadata>;
+
+impl From<AuditEntry> for AuditReadEntry {
+    fn from(entry: AuditEntry) -> Self {
+        let metadata = match entry.metadata {
+            AuditMetadata::None => AuditMetadata::None,
+            AuditMetadata::Factor(v) => AuditMetadata::Factor(v),
+            AuditMetadata::Invitation { before, after } => {
+                AuditMetadata::Invitation { before, after }
+            }
+            AuditMetadata::Enrollment {
+                before,
+                after,
+                factor,
+            } => AuditMetadata::Enrollment {
+                before,
+                after,
+                factor,
+            },
+            AuditMetadata::Eligibility { before, after } => {
+                AuditMetadata::Eligibility { before, after }
+            }
+            AuditMetadata::Scheduled(v) => AuditMetadata::Scheduled(v),
+            AuditMetadata::Draft(v) => AuditMetadata::Draft(v),
+            AuditMetadata::Preview(v) => AuditMetadata::Preview(v),
+            AuditMetadata::Approval(v) => AuditMetadata::Approval(v),
+            AuditMetadata::Rollback(v) => AuditMetadata::Rollback(v),
+            AuditMetadata::Schedule(v) => AuditMetadata::Schedule(ScheduleEvidence {
+                revision_id: v.revision_id,
+                approval_id: v.approval_id,
+                scheduled_at: v.scheduled_at.utc(),
+                zone: AuditZone::parse(v.scheduled_at.zone().to_owned())
+                    .map_or(ZoneEvidence::Unavailable, ZoneEvidence::Known),
+            }),
+        };
+        Self {
+            id: entry.id,
+            event_key: entry.event_key,
+            actor: entry.actor,
+            action: entry.action,
+            subject: entry.subject,
+            occurred_at: entry.occurred_at,
+            reason: entry.reason,
+            metadata,
+        }
+    }
+}
+
+impl AuditReadEntry {
+    /// Recover missing evidence only from the exact immutable approved revision.
+    #[must_use]
+    pub fn recover_schedule_zone(
+        mut self,
+        draft: &super::change_revision::ChangeDraft,
+        approval: &super::change_approval::Approval,
+    ) -> Self {
+        let AuditMetadata::Schedule(evidence) = &mut self.metadata else {
+            return self;
+        };
+        if evidence.zone != ZoneEvidence::Unavailable
+            || self.subject != Subject::Change(draft.id())
+            || approval.id() != evidence.approval_id
+            || approval.approved_at() > self.occurred_at
+        {
+            return self;
+        }
+        let report = approval.approved_report();
+        let Some(revision) = draft
+            .revisions()
+            .iter()
+            .find(|r| r.id() == evidence.revision_id)
+        else {
+            return self;
+        };
+        if report.change_id() != draft.id()
+            || report.revision_id() != revision.id()
+            || report.subject() != draft.subject()
+            || report.baseline_version() != draft.baseline_version()
+            || revision.created_at() > report.provenance().assessed_at()
+            || report.provenance().assessed_at() > approval.approved_at()
+        {
+            return self;
+        }
+        let mut reviewed = super::change_revision::ChangeDraft::new(
+            draft.id(),
+            draft.subject(),
+            draft.baseline_version(),
+            draft.creator(),
+        );
+        for historical in draft
+            .revisions()
+            .iter()
+            .take_while(|r| r.revision_number() <= revision.revision_number())
+        {
+            let Ok(next) = reviewed.append_revision(historical.clone(), reviewed.head()) else {
+                return self;
+            };
+            reviewed = next;
+        }
+        if super::change_hash::draft_hash(&reviewed).ok() != Some(report.digest()) {
+            return self;
+        }
+        if let Some(schedule) = revision
+            .scheduled_at()
+            .filter(|schedule| schedule.utc() == evidence.scheduled_at)
+            && let Ok(zone) = AuditZone::parse(schedule.zone().to_owned())
+        {
+            evidence.zone = ZoneEvidence::Known(zone);
+        }
+        self
+    }
+    /// Reconstruct historical attribution without manufacturing a write-side event.
+    /// # Errors
+    /// Rejects a non-schedule action, subject or reason.
+    pub fn historical_schedule(
+        input: &AuditInput,
+        evidence: ScheduleEvidence,
+    ) -> Result<Self, DomainError> {
+        if input.action != Some(AuditAction::Scheduled)
+            || !matches!(input.subject, Some(Subject::Change(_)))
+            || input.reason != Some(ReasonCode::ChangeScheduled)
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            id: input.id,
+            event_key: input.event_key,
+            actor: input.actor.ok_or_else(invalid)?,
+            action: AuditAction::Scheduled,
+            subject: input.subject.ok_or_else(invalid)?,
+            occurred_at: input
+                .occurred_at
+                .ok_or_else(invalid)?
+                .to_offset(time::UtcOffset::UTC),
+            reason: ReasonCode::ChangeScheduled,
+            metadata: AuditMetadata::Schedule(evidence),
+        })
+    }
+}
+
+impl PartialEq<AuditEntry> for AuditReadEntry {
+    fn eq(&self, other: &AuditEntry) -> bool {
+        self == &Self::from(other.clone())
+    }
+}
+impl PartialEq<AuditReadEntry> for AuditEntry {
+    fn eq(&self, other: &AuditReadEntry) -> bool {
+        other == self
     }
 }
 
@@ -611,6 +798,30 @@ mod tests {
             occurred_at: Some(OffsetDateTime::UNIX_EPOCH),
             reason: Some(ReasonCode::Authentication),
             metadata: AuditMetadata::Factor(Factor::Passkey),
+        }
+    }
+
+    #[test]
+    fn scheduled_write_requires_valid_zone_and_cannot_encode_unavailable_history() {
+        for zone in ["", "Unknown", "europe/berlin", "Factory"] {
+            let mut input = fixture();
+            input.action = Some(AuditAction::Scheduled);
+            input.subject = Some(Subject::Change(
+                "019a53a0-0000-7000-8000-000000000030".parse().unwrap(),
+            ));
+            input.reason = Some(ReasonCode::ChangeScheduled);
+            input.metadata = AuditMetadata::Schedule(super::ScheduleMetadata::new(
+                "019a53a0-0000-7000-8000-000000000031".parse().unwrap(),
+                "019a53a0-0000-7000-8000-000000000032".parse().unwrap(),
+                crate::domain::scheduled_time::ScheduledTime::authorized_execution(
+                    OffsetDateTime::UNIX_EPOCH,
+                    zone.into(),
+                ),
+            ));
+            assert!(
+                AuditEntry::try_from(input).is_err(),
+                "invalid write zone {zone:?}"
+            );
         }
     }
 

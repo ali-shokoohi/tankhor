@@ -73,6 +73,12 @@ or runtime zone-file I/O in a context. Reject ambiguous/nonexistent local times 
 edited schedules earlier than now; store UTC plus display zone. JSON time decoding accepts
 ISO 8601 only with explicit Z or numeric offset (for example ±HH:mm). This is a pure value/DTO contract, not a new
 JSON endpoint. Existing durable overdue rows remain executable subject to execution gates.
+The approved T467 rule source is embedded IANA 2026b with the reviewed packrat/backzone
+profile; exact identifiers retain their original bytes. New or revised input resolves
+under the pinned release, while existing revision/publication UTC instants and hashes
+remain immutable. A different re-resolution requires a new revision, preview and approval.
+Existing views show the stored timestamp and zone without claiming to reconstruct the
+original wall-clock text. No additional wall-time or tzdb-version columns are introduced.
 Publication's (approval_id, approver_id) references the matching immutable approval pair;
 the worker cannot substitute an approver independent of the reviewed record.
 
@@ -228,6 +234,14 @@ UNIQUE event key protects
 the successful-publication event against retries. Search indexes: `(occurred_at,id)`,
 `(actor_id,occurred_at,id)`, `(action,occurred_at,id)`, `(subject_id,occurred_at,id)`.
 Use deterministic keyset pagination. No UPDATE/DELETE port, no PII/secret-bearing snapshots.
+For newly scheduled audit events, the existing paired `draft_scheduled_at` /
+`draft_scheduled_zone` columns also preserve the exact schedule instant and zone;
+the pair's timestamp must equal the event's `scheduled_at`. No schema change is
+needed. Search uses a separate typed read projection: known validated zone or
+unavailable evidence. Missing historical zones may be recovered from exact immutable
+revision/approval/preview identity, timing and digest evidence. No historical row
+is mutated, silently removed, or assigned a guessed zone. A read projection cannot
+be appended as a new event; unavailable evidence cannot establish retry equality.
 
 Migration owner creates UPDATE/DELETE guards plus statement-level TRUNCATE guard; runtime
 cannot update/delete/truncate/disable triggers, own objects or assume owner privileges.

@@ -11,8 +11,8 @@ mocks = ["dep:mockall"]
 
 [dependencies]
 async-trait.workspace = true
-chrono.workspace = true
-chrono-tz.workspace = true
+tz-rs.workspace = true
+tzdb.workspace = true
 kernel = { path = "../kernel" }
 mockall = { workspace = true, optional = true }
 sha2.workspace = true

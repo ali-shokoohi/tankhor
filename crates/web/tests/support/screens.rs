@@ -39,7 +39,7 @@ use web::{
         changes::changes_router,
         enrollment::{enroll_passkey_begin_router, enroll_totp_begin_router, enrollment_router},
         publications::publications_router,
-        settings::settings_router,
+        registry_router,
     },
     i18n::ConsoleCatalog,
     security::{CookieKind, CookieSecurityPolicy, CsrfContext},
@@ -61,12 +61,13 @@ pub enum Screen {
     Audit,
     SettingsList,
     SettingDetail,
+    Flags,
     Change,
     Publication,
     Version,
 }
 
-pub const SCREENS: [Screen; 14] = [
+pub const SCREENS: [Screen; 15] = [
     Screen::Shell,
     Screen::SignIn,
     Screen::SecondFactor,
@@ -78,6 +79,7 @@ pub const SCREENS: [Screen; 14] = [
     Screen::Audit,
     Screen::SettingsList,
     Screen::SettingDetail,
+    Screen::Flags,
     Screen::Change,
     Screen::Publication,
     Screen::Version,
@@ -107,6 +109,7 @@ impl Screen {
             Self::Audit => "audit",
             Self::SettingsList => "settings-list",
             Self::SettingDetail => "setting-detail",
+            Self::Flags => "flags",
             Self::Change => "change",
             Self::Publication => "publication",
             Self::Version => "version",
@@ -579,7 +582,7 @@ pub async fn render_screen_with(
             )
             .await
         }
-        Screen::SettingsList | Screen::SettingDetail => {
+        Screen::SettingsList | Screen::SettingDetail | Screen::Flags => {
             let actor = id::<AdminId>("019a53a0-0000-7000-8000-000000000041");
             let token = seed_console_session(
                 &fixture,
@@ -603,13 +606,14 @@ pub async fn render_screen_with(
             })
             .await
             .unwrap();
-            let path = if matches!(screen, Screen::SettingsList) {
-                "/console/settings".to_owned()
-            } else {
-                "/console/settings/upload_max_mb".to_owned()
-            };
+            let path = match screen {
+                Screen::SettingsList => "/console/settings",
+                Screen::Flags => "/console/flags",
+                _ => "/console/settings/upload_max_mb",
+            }
+            .to_owned();
             get(
-                settings_router(fixture.services.clone(), fixture.csrf(), cookies),
+                registry_router(fixture.services.clone(), fixture.csrf(), cookies),
                 with_query(&path, selection, ""),
                 with_extra(Some(session_cookie(&token, cookies)), extra_cookie),
             )

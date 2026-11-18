@@ -132,6 +132,13 @@ An unchanged epoch permits execution only when all other gates pass; no new rout
 Audit shows actor = scheduling admin, executed_by =
 system worker, and approver. Another currently verified admin reschedules via the existing
 draft/review/approval flow; edits to the scheduled time invalidate the old approval as before.
+T467 audit search displays exact known scheduled zones, or localized
+`audit-zone-unavailable` evidence when recovery cannot be proven. Missing evidence
+does not hide an event, change attribution, fabricate Tehran or imply a successful
+retry. Existing timestamp views retain stored UTC/offset values; they do not claim
+to reconstruct original wall-clock text under subsequently updated zone rules.
+The console parser uses the owner-approved pinned embedded IANA 2026b profile;
+case-sensitive zone names, numeric bounds and strict gap/overlap rejection remain.
 
 ## 4. Template, Fluent and interaction contract
 

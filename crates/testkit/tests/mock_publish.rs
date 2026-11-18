@@ -214,6 +214,7 @@ async fn publish_rechecks_then_commits_version_pointer_result_and_one_audit() {
         audit: &audit,
         clock: &clock,
         ids: &ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let result = service
         .execute(PublishInput {
@@ -340,6 +341,7 @@ async fn audit_publication_has_complete_safe_fields_once() {
         audit: &audit,
         clock: &clock,
         ids: &ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let result = service
         .execute(PublishInput {
@@ -494,6 +496,7 @@ async fn unknown_publication_commit_is_resolved_without_duplicate_effect() {
         audit: &audit,
         clock: &clock,
         ids: &ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let result = service
         .execute(PublishInput {
@@ -648,6 +651,7 @@ async fn unknown_publication_commit_is_resolved_without_duplicate_effect_port_in
         audit: &audit,
         clock: &clock,
         ids: &ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let result = service
         .execute(PublishInput {

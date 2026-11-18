@@ -28,6 +28,9 @@ pub struct FakeState {
     pub admins: BTreeMap<kernel::ids::AdminId, admin::domain::admin_state::AdminState>,
     pub admin_identities: BTreeMap<[u8; 32], kernel::ids::AdminId>,
     pub audit_entries: BTreeMap<kernel::ids::AuditId, admin::domain::audit::AuditEntry>,
+    /// Legacy persisted rows for read-model contract fixtures; never an append input.
+    pub historical_audit_entries:
+        BTreeMap<kernel::ids::AuditId, admin::domain::audit::AuditReadEntry>,
     pub settings: BTreeMap<
         admin::domain::settings::SettingKey,
         admin::ports::settings_repository::SettingRecord,

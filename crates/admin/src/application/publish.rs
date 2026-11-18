@@ -7,7 +7,8 @@ use crate::{
         audit::{Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, ReasonCode, Subject},
         auth_state::BindingDigest,
         change_revision::{ChangeSubject, ChangeValue},
-        publication::{PublicationDecision, PublicationRequest},
+        flag_readiness::CapabilityEvidenceSource,
+        publication::{PublicationDecision, PublicationRequest, PublicationState},
         settings::SettingValue,
     },
     ports::{
@@ -49,6 +50,7 @@ pub struct Publish<'a> {
     pub audit: &'a dyn AuditRepository,
     pub clock: &'a dyn Clock,
     pub ids: &'a dyn IdGenerator,
+    pub capabilities: &'a CapabilityEvidenceSource,
 }
 
 impl Publish<'_> {
@@ -60,6 +62,7 @@ impl Publish<'_> {
     pub async fn execute(&self, input: PublishInput) -> Result<PublicationRequest, DomainError> {
         let change_id = parse::<ChangeId>(&input.change)?;
         let approval_id = parse::<ApprovalId>(&input.approval)?;
+        let capabilities = self.capabilities.snapshot();
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let result = async {
             let session = self
@@ -123,6 +126,9 @@ impl Publish<'_> {
                 }
             };
 
+            let current_report =
+                capabilities.current_report(&draft, approval.approved_report(), now)?;
+
             // Create the publication request (idempotent via request_or_retry).
             let publication_id = self.ids.next_publication_id().await?;
             let request = PublicationRequest::new_immediate(
@@ -130,7 +136,7 @@ impl Publish<'_> {
                 &admin,
                 &draft,
                 &approval,
-                approval.approved_report(),
+                &current_report,
                 live_baseline,
                 now,
                 input.urgent,
@@ -151,7 +157,7 @@ impl Publish<'_> {
                 &admin,
                 &draft,
                 &approval,
-                approval.approved_report(),
+                &current_report,
                 live_baseline,
                 now,
             );
@@ -244,8 +250,7 @@ impl Publish<'_> {
                 }
                 PublicationDecision::Blocked(reason) => {
                     let expected = ExpectedPublicationState::from_request(&stored);
-                    self.publications.block(&mut tx, expected, reason).await?;
-                    Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable))
+                    Ok(self.publications.block(&mut tx, expected, reason).await?)
                 }
                 PublicationDecision::Cancelled(reason) => {
                     let expected = ExpectedPublicationState::from_request(&stored);
@@ -263,6 +268,9 @@ impl Publish<'_> {
         match result {
             Ok(output) => {
                 match self.uow.commit(tx).await {
+                    Ok(()) if output.state() == PublicationState::Blocked => {
+                        Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable))
+                    }
                     Ok(()) => Ok(output),
                     Err(e) if e.is_unknown_commit() => {
                         // Unknown commit outcome: resolve by stable publication ID.

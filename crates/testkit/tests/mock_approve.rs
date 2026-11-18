@@ -48,6 +48,7 @@ fn happy_path_service<'a>(
         audit,
         clock,
         ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     }
 }
 

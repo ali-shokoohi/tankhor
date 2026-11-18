@@ -2,7 +2,7 @@
 
 use crate::{
     domain::{
-        audit::{Actor, AuditAction, AuditEntry, AuditMetadata, ReasonCode, Subject},
+        audit::{Actor, AuditAction, AuditReadEntry, AuditReadMetadata, ReasonCode, Subject},
         audit_query::{AuditQuery, KeysetCursor},
         auth_state::BindingDigest,
     },
@@ -44,7 +44,7 @@ pub struct AuditSummary {
     pub subject: Subject,
     pub occurred_at: OffsetDateTime,
     pub reason: ReasonCode,
-    pub metadata: AuditMetadata,
+    pub metadata: AuditReadMetadata,
     pub cursor: String,
 }
 
@@ -130,7 +130,7 @@ impl SearchAudit<'_> {
     }
 }
 
-fn summary(entry: &AuditEntry) -> AuditSummary {
+fn summary(entry: &AuditReadEntry) -> AuditSummary {
     let cursor = KeysetCursor::new(entry.occurred_at(), entry.id()).to_string();
     AuditSummary {
         id: entry.id(),

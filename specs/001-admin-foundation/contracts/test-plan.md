@@ -190,6 +190,20 @@ Every domain type still needs its own failing Rust test before implementation.
   mask the intended invalid-local-time failure. Test past-time rejection separately.
   Apply rejection to new/revised input, not already-authorized overdue work. No JSON route
   is added; this is a pure input/DTO format contract.
+- T467 approved-policy acceptance retains UTC 9999-12-31T23:59 and local
+  +10000-01-01T00:00 Pacific/Kiritimati (UTC 9999-12-31T10:00), exact console
+  grammar/error categories, Factory rejection, and the 597-name inventory.
+  The reviewed IANA 2026b changes include Berlin 2100 summer recurrence,
+  packrat historical offsets and British Columbia permanent-minus-seven.
+  Durable original comparison evidence lives in evidence/t467-timezone; old
+  Chrono equality is historical evidence, not a requirement for approved changes.
+- Audit search returns typed known/unavailable scheduled-zone evidence. Shared
+  fake/PostgreSQL contracts cover exact new-write round-trip, identical retry,
+  changed-zone conflict, unavailable retry rejection, pagination and attribution.
+  Recovery tests require exact immutable revision/approval/preview identity,
+  chronology, schedule instant and digest; current-head or unrelated evidence
+  never supplies a missing zone. Reads must not modify immutable history.
+  Authenticated FA/EN audit HTTP tests display unavailable evidence explicitly.
 - `runtime_cannot_update_delete_or_truncate_audit`, `audit_guards_reject_privileged_dml`,
   `runtime_cannot_disable_guards_or_assume_owner`,
   `runtime_cannot_rewrite_registry_policy_or_version_history` (including no history cascade).

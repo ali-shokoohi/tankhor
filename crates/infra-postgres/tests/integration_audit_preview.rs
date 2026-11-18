@@ -40,6 +40,7 @@ async fn audit_preview_matches_committed_action(
         audit: &fixture.services.audit,
         clock: &fixture.services.clock,
         ids: &fixture.services.ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let input = PreviewInput {
         actor: creator_session(),

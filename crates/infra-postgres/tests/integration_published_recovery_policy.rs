@@ -70,6 +70,7 @@ async fn published_recovery_policy_is_new_requests_only_postgres(
         audit: &fixture.audits,
         clock: &clock,
         ids: &ids,
+        capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
     };
     let published = service
         .execute(PublishInput {

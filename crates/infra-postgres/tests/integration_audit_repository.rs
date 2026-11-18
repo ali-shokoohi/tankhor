@@ -70,10 +70,71 @@ impl AuditRepositoryContractHarness for Harness {
     async fn begin_foreign(&self) -> Result<TxHandle, DomainError> {
         self.foreign_uow.begin(TransactionMode::ReadWrite).await
     }
+
+    async fn seed_historical_schedule(
+        &self,
+        event: admin::domain::audit::AuditEntry,
+    ) -> Result<(), DomainError> {
+        use admin::domain::audit::{Actor, AuditMetadata, Subject};
+        let Actor::Admin(actor) = event.actor();
+        let Subject::Change(change) = event.subject() else {
+            panic!("change fixture")
+        };
+        let AuditMetadata::Schedule(metadata) = event.metadata() else {
+            panic!("schedule fixture")
+        };
+        sqlx::query("INSERT INTO audit_log (id,event_key,actor_type,actor_id,action,subject_type,subject_id,occurred_at,reason_code,revision_id,approval_id,scheduled_at) VALUES ($1,$2,'admin',$3,'scheduled','change',$4,$5,'change_scheduled',$6,$7,$8)")
+            .bind(event.id().as_uuid()).bind(event.event_key().as_uuid()).bind(actor.as_uuid()).bind(change.as_uuid()).bind(event.occurred_at())
+            .bind(metadata.revision_id().as_uuid()).bind(metadata.approval_id().as_uuid()).bind(metadata.scheduled_at().utc())
+            .execute(self.database.admin_pool()).await.map_err(|_| unavailable())?;
+        Ok(())
+    }
 }
 
 fn unavailable() -> DomainError {
     DomainError::unavailable(kernel::error::ErrorCode::PrerequisiteUnavailable)
+}
+
+#[sqlx::test(migrator = "infra_postgres::MIGRATOR")]
+async fn scheduled_zone_round_trips_and_retries_exactly(
+    options: PgPoolOptions,
+    connect: PgConnectOptions,
+) {
+    let database = FixtureDatabase::connect(options, connect).await.unwrap();
+    database
+        .verify_migrated_and_role_separation()
+        .await
+        .unwrap();
+    let uow = PostgresUnitOfWork::new(database.connect_runtime_pool(4).await.unwrap());
+    let harness = Harness {
+        repository: PostgresAuditRepository::new(uow.clone()),
+        foreign_uow: PostgresUnitOfWork::new(database.connect_runtime_pool(1).await.unwrap()),
+        uow,
+        database,
+    };
+    testkit::contracts::audit_repository::scheduled_zone_contract(&harness).await;
+    harness.uow.pool().close().await;
+    harness.foreign_uow.pool().close().await;
+    harness.database.close().await;
+}
+
+#[sqlx::test(migrator = "infra_postgres::MIGRATOR")]
+async fn historical_zone_preserves_pagination_and_rejects_unverified_retry(
+    options: PgPoolOptions,
+    connect: PgConnectOptions,
+) {
+    let database = FixtureDatabase::connect(options, connect).await.unwrap();
+    let uow = PostgresUnitOfWork::new(database.connect_runtime_pool(4).await.unwrap());
+    let harness = Harness {
+        repository: PostgresAuditRepository::new(uow.clone()),
+        foreign_uow: PostgresUnitOfWork::new(database.connect_runtime_pool(1).await.unwrap()),
+        uow,
+        database,
+    };
+    testkit::contracts::audit_repository::historical_zone_contract(&harness).await;
+    harness.uow.pool().close().await;
+    harness.foreign_uow.pool().close().await;
+    harness.database.close().await;
 }
 
 #[sqlx::test(migrator = "infra_postgres::MIGRATOR")]
@@ -128,4 +189,40 @@ async fn audit_repository_contract_postgres(
     harness.uow.pool().close().await;
     harness.foreign_uow.pool().close().await;
     harness.database.close().await;
+}
+
+#[sqlx::test(migrator = "infra_postgres::MIGRATOR")]
+async fn historical_schedule_without_zone_remains_visible(
+    options: PgPoolOptions,
+    connect: PgConnectOptions,
+) {
+    use admin::ports::audit_repository::{AuditFilter, AuditQuery, AuditRepository};
+    let database = FixtureDatabase::connect(options, connect).await.unwrap();
+    let uow = PostgresUnitOfWork::new(database.connect_runtime_pool(2).await.unwrap());
+    sqlx::query("INSERT INTO audit_log (id,event_key,actor_type,actor_id,action,subject_type,subject_id,occurred_at,reason_code,revision_id,approval_id,scheduled_at) VALUES ('019a53a0-0000-7000-8000-000000000001','019a53a0-0000-7000-8000-000000000002','admin','019a53a0-0000-7000-8000-000000000003','scheduled','change','019a53a0-0000-7000-8000-000000000004','2026-01-01Z','change_scheduled','019a53a0-0000-7000-8000-000000000005','019a53a0-0000-7000-8000-000000000006','2026-01-02Z')")
+        .execute(database.admin_pool()).await.unwrap();
+    let mut tx = uow.begin(TransactionMode::ReadOnly).await.unwrap();
+    let page = PostgresAuditRepository::new(uow.clone())
+        .search(
+            &mut tx,
+            AuditQuery::new(
+                AuditFilter::new(None, None, None, None, None).unwrap(),
+                None,
+                1,
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("historical row must not disappear or fail the whole page");
+    assert_eq!(page.entries.len(), 1);
+    let admin::domain::audit::AuditMetadata::Schedule(evidence) = page.entries[0].metadata() else {
+        panic!("schedule evidence missing")
+    };
+    assert_eq!(
+        evidence.zone,
+        admin::domain::audit::ZoneEvidence::Unavailable
+    );
+    uow.commit(tx).await.unwrap();
+    uow.pool().close().await;
+    database.close().await;
 }

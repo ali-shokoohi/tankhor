@@ -147,8 +147,12 @@ async fn handle_audit_search(
         Ok(page) => {
             let limit = query.limit.unwrap_or(50);
             let next_url = page.next.map(|cursor| next_url(&query, &cursor, limit));
-            let entries = page.entries.iter().map(row).collect::<Result<Vec<_>, _>>();
-            let rendered = entries.ok().and_then(|entries| {
+            let entries = page
+                .entries
+                .iter()
+                .map(|entry| row(entry, &state.catalog, locale))
+                .collect::<Option<Vec<_>>>();
+            let rendered = entries.and_then(|entries| {
                 AuditView {
                     lang: locale.as_tag(),
                     dir: locale.direction().as_str(),
@@ -200,11 +204,28 @@ async fn handle_audit_search(
     }
 }
 
-fn row(entry: &AuditSummary) -> Result<AuditRow, time::error::Format> {
+fn row(entry: &AuditSummary, catalog: &ConsoleCatalog, locale: Locale) -> Option<AuditRow> {
     let (actor, subject) = match (entry.actor, entry.subject) {
         (Actor::Admin(actor), subject) => (format!("admin:{actor}"), subject),
     };
-    Ok(AuditRow {
+    let metadata = match &entry.metadata {
+        admin::domain::audit::AuditMetadata::Schedule(schedule) => {
+            let zone = match &schedule.zone {
+                admin::domain::audit::ZoneEvidence::Known(zone) => zone.as_str().to_owned(),
+                admin::domain::audit::ZoneEvidence::Unavailable => {
+                    message(catalog, locale, "audit-zone-unavailable")?
+                }
+            };
+            format!(
+                "{} · {} · {} · {zone}",
+                schedule.revision_id,
+                schedule.approval_id,
+                schedule.scheduled_at.format(&Rfc3339).ok()?
+            )
+        }
+        metadata => format!("{metadata:?}"),
+    };
+    Some(AuditRow {
         id: entry.id.to_string(),
         actor,
         action: action_name(entry.action).to_owned(),
@@ -213,9 +234,9 @@ fn row(entry: &AuditSummary) -> Result<AuditRow, time::error::Format> {
             Subject::Publication(id) => format!("publication:{id}"),
             Subject::Change(id) => format!("change:{id}"),
         },
-        occurred_at: entry.occurred_at.format(&Rfc3339)?,
+        occurred_at: entry.occurred_at.format(&Rfc3339).ok()?,
         reason: entry.reason.as_str().to_owned(),
-        metadata: format!("{:?}", entry.metadata),
+        metadata,
     })
 }
 

@@ -11,6 +11,7 @@ use crate::{
         },
         auth_state::BindingDigest,
         change_revision::ChangeSubject,
+        flag_readiness::CapabilityEvidenceSource,
         publication::PublicationRequest,
         scheduled_time::ScheduledTime,
     },
@@ -55,6 +56,7 @@ pub struct SchedulePublish<'a> {
     pub audit: &'a dyn AuditRepository,
     pub clock: &'a dyn Clock,
     pub ids: &'a dyn IdGenerator,
+    pub capabilities: &'a CapabilityEvidenceSource,
 }
 
 impl SchedulePublish<'_> {
@@ -79,6 +81,8 @@ impl SchedulePublish<'_> {
             .as_deref()
             .map(parse::<PublicationId>)
             .transpose()?;
+
+        let capabilities = self.capabilities.snapshot();
 
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let result = async {
@@ -142,6 +146,7 @@ impl SchedulePublish<'_> {
                 .latest_preview(&mut tx, change_id, head_rev.id())
                 .await?
                 .ok_or_else(|| DomainError::conflict(ErrorCode::StaleRevision))?;
+            let report = capabilities.current_report(&draft, &report, now)?;
 
             // Load cancelled predecessor if rescheduling.
             let reschedules = if let Some(prev_id) = reschedules_id {

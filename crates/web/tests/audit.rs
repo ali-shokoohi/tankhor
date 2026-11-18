@@ -48,6 +48,79 @@ async fn body(response: axum::response::Response) -> String {
 }
 
 #[tokio::test]
+async fn historical_schedule_unavailable_zone_is_localized_and_attributable() {
+    use admin::domain::audit::{AuditReadEntry, ScheduleEvidence, ZoneEvidence};
+    for (lang, text) in [
+        ("en", "The original time zone is unavailable."),
+        ("fa", "منطقهٔ زمانی اصلی در دسترس نیست."),
+    ] {
+        let fixture = Fixture::new();
+        let token = seed_console_session(
+            &fixture,
+            admin(),
+            "019a53a0-0000-7000-8000-000000000022".parse().unwrap(),
+        )
+        .await;
+        let original = entry(1, AuditAction::SignedIn);
+        let row = AuditReadEntry::historical_schedule(
+            &AuditInput {
+                id: original.id(),
+                event_key: original.event_key(),
+                actor: Some(original.actor()),
+                action: Some(AuditAction::Scheduled),
+                subject: Some(Subject::Change(
+                    "019a53a0-0000-7000-8000-000000000030".parse().unwrap(),
+                )),
+                occurred_at: Some(original.occurred_at()),
+                reason: Some(ReasonCode::ChangeScheduled),
+                metadata: AuditMetadata::None,
+            },
+            ScheduleEvidence {
+                revision_id: "019a53a0-0000-7000-8000-000000000031".parse().unwrap(),
+                approval_id: "019a53a0-0000-7000-8000-000000000032".parse().unwrap(),
+                scheduled_at: OffsetDateTime::UNIX_EPOCH + Duration::HOUR,
+                zone: ZoneEvidence::Unavailable,
+            },
+        )
+        .unwrap();
+        fixture.store.seed(|state| {
+            state.historical_audit_entries.insert(row.id(), row.clone());
+        });
+        let response = audit_router(fixture.services.clone(), CookieSecurityPolicy::production())
+            .oneshot(
+                Request::get(format!("/console/audit?lang={lang}"))
+                    .header(
+                        header::COOKIE,
+                        format!("__Host-tankhor_admin_session={token}"),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let html = body(response).await;
+        assert!(
+            html.contains(text),
+            "missing localized historical evidence status"
+        );
+        assert!(html.contains(&row.id().to_string()));
+        assert!(html.contains(&admin().to_string()));
+        assert!(!html.contains("Asia/Tehran"));
+        assert_eq!(
+            fixture
+                .store
+                .try_read_committed()
+                .unwrap()
+                .historical_audit_entries
+                .get(&row.id()),
+            Some(&row)
+        );
+    }
+}
+
+#[tokio::test]
 async fn audit_entries_cannot_be_edited_or_deleted() {
     let fixture = Fixture::new();
     let token = seed_console_session(
