@@ -4,6 +4,8 @@
 
 This pack replaces the Go recommendations in Technical Specification §18. It fixes the stack, the repository layout, the hexagonal rules, the test strategy, the Spec Kit constitution, `AGENTS.md`, and both prompts — `/speckit.specify` (technology-free) and `/speckit.plan` (Rust) — for each of the 15 features.
 
+**Using this pack after Feature 001.** Features 002–015 extend an accepted Foundation; they are not greenfield setups. Start from the [live constitution](../.specify/memory/constitution.md), [agent rules](../AGENTS.md), [developer runbook](development.md), and [Foundation knowledge index](../specs/001-admin-foundation/knowledge/README.md). The [final checkpoint](../specs/001-admin-foundation/evidence/phase9-final-groups.md#t491--final-foundation-acceptance) is evidence for **001 only**, not product release approval. The 001 prompt below is retained as historical input, not a request to redo it.
+
 ## 1. Non-negotiables
 
 1. **TDD first.** No production code without a failing test that demands it. Red → green → refactor, one small step at a time.
@@ -16,7 +18,7 @@ This pack replaces the Go recommendations in Technical Specification §18. It fi
 
 ## 2. Stack
 
-Versions marked ✔ were checked on docs.rs on 3 Nov 2026. Others: add with `cargo add <crate>` to get the current release, then pin in `Cargo.lock`.
+Versions marked ✔ are historical design references. For existing dependencies use the workspace declarations and lockfile. For a new capability, list its dependency, feature flags and owning crate in the plan; do not install the latest release by default or change a pin to get a fixture running.
 
 | Concern | Choice | Version | Why |
 | --- | --- | --- | --- |
@@ -27,7 +29,7 @@ Versions marked ✔ were checked on docs.rs on 3 Nov 2026. Others: add with `car
 | Templates | `askama` + `askama_web` (feature `axum-0.8`) | 0.16 ✔ | Templates compiled and type-checked; handlers return the template directly |
 | Interactivity | `htmx` (vendored file, no CDN) | 2.x | Partial page updates without a JS framework |
 | i18n | Project Fluent (`fluent-templates` or `fluent-bundle`) | — | FA/EN plurals and RTL-safe messages |
-| Database | PostgreSQL 16+ via `sqlx` (features `postgres`, `runtime-tokio`, `tls-rustls`, `migrate`, `uuid`, `time`, `json`) | 0.9.0 ✔ | Compile-time checked SQL; offline mode always on in 0.9 |
+| Database | PostgreSQL 16+ via `sqlx` (inherit the workspace PostgreSQL, runtime, TLS and macro features) | 0.9.0 ✔ | Checked queries: prepare online against the disposable migrated schema, then verify the locked offline build |
 | Job queue | Own table + `FOR UPDATE SKIP LOCKED` + transactional outbox | — | Debit, unit and job must commit in one transaction (L6) |
 | Object storage | `aws-sdk-s3` against MinIO/any S3-compatible store | 1.x | Signed URLs, private buckets |
 | OpenAPI | `utoipa = "6.0"` + `utoipa-axum = "0.3"` + `utoipa-swagger-ui = { version = "10.0.2", default-features = false, features = ["axum", "vendored"] }` | utoipa 6.0, utoipa-axum 0.3, swagger-ui 10.0.2 ✔ | Spec generated from handler annotations (owner-approved 2026-11-08: 6.0/0.3/10.0.2 avoids `zip 3.0.0` RUSTSEC-2026-0367/0368/0369/0429 and unmaintained `paste` RUSTSEC-2024-0436 with zero `cargo deny` exceptions) |
@@ -55,9 +57,11 @@ Versions marked ✔ were checked on docs.rs on 3 Nov 2026. Others: add with `car
 | `cargo-llvm-cov` | — | Coverage gates |
 | `cargo-mutants` | — | Mutation testing on domain and wallet: proves tests actually bite |
 | `cargo-deny` | — | Licences, advisories, and banned dependencies per crate |
-| Playwright (TypeScript) *or* `fantoccini` (Rust) | — | Browser E2E for journeys J1–J5; Playwright is less pain, `fantoccini` keeps it all-Rust |
+| Playwright (TypeScript) | workspace E2E lockfile | Extend the existing guarded fake and real executable projects for delivered journeys |
 
 ## 3. Monorepo layout
+
+Roadmap, not a list of delivered crates. Consult the root `Cargo.toml` for existing members and dependencies (including `infra-auth` and `infra-system`). Introduce each future context only with its owning feature.
 
 ```text
 tankhor/
@@ -99,7 +103,7 @@ tankhor/
 │   ├── worker/                # job loop, sweeps (TTL, reconciliation), outbox relay
 │   ├── testkit/               # Testcontainers fixtures, in-memory fakes, builders, wiremock helpers
 │   └── app/                   # the binary: `tankhor serve | worker | migrate | openapi`
-├── e2e/                       # Playwright (or fantoccini) journeys J1–J5
+├── e2e/                       # guarded Playwright journeys J1–J5
 └── deploy/                    # docker-compose (postgres, minio), Dockerfile, CI
 ```
 
@@ -117,7 +121,7 @@ flowchart TB
     infra --> ctx
     ctx --> kernel
     testkit -.dev-only.-> ctx
-    testkit -.dev-only.-> infra
+    infra -.test targets only.-> testkit
 ```
 
 - Context crates depend only on `kernel`, other contexts' **public ports/DTOs** where unavoidable, and pure libraries (`thiserror`, `time`, `uuid`, `serde`, `async-trait`). **Never** `sqlx`, `axum`, `aws-*`, `reqwest`.
@@ -143,61 +147,20 @@ crates/wallet/src/
 │   └── reconcile.rs
 └── ports/             # traits the outside world must implement
     ├── repositories.rs   # LedgerRepository, PaymentRepository, PriceRepository
-    ├── uow.rs            # UnitOfWork, UnitOfWorkFactory
     └── gateway.rs        # PaymentGateway
 ```
 
 ### 4.1 Repository + Unit of Work
 
-The ledger rule "debit + generation unit + outbox in one transaction" crosses two contexts. Repositories alone can't express that; a Unit of Work can.
+The ledger rule crosses contexts, not transaction boundaries. Use the existing [kernel transaction port](../crates/kernel/src/ports/unit_of_work.rs): `begin(TransactionMode::ReadWrite)` returns an opaque `TxHandle`; repository methods borrow `&mut TxHandle`; `commit(tx)` and `rollback(tx)` consume it. Do not add a parallel wallet transaction trait or pass SQLx types through ports.
 
-```rust
-// crates/kernel/src/uow.rs
-#[async_trait::async_trait]
-pub trait UnitOfWork: Send {
-    async fn commit(self: Box<Self>) -> Result<(), DomainError>;
-    async fn rollback(self: Box<Self>) -> Result<(), DomainError>;
-}
+### 4.2 Use case shape — confirm a debit (planned in 003/005)
 
-// crates/wallet/src/ports/repositories.rs
-#[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
-#[async_trait::async_trait]
-pub trait LedgerRepository: Send + Sync {
-    /// Inserts a balanced txn. Returns AlreadyApplied if the idempotency key exists.
-    async fn append(&self, tx: &mut dyn TxHandle, txn: &LedgerTxn) -> Result<AppendOutcome, DomainError>;
-    async fn balance_for_update(&self, tx: &mut dyn TxHandle, wallet: WalletId) -> Result<Tokens, DomainError>;
-}
-```
+1. Identify the logical confirmation and its immutable request fields. An identical retry must resolve to the original disposition, not fail because the *remaining* balance is now lower. A conflicting reuse of the key is not an identical retry.
+2. For a new confirmation, recheck price, funds and other applicable invariants under the transaction. Append the balanced ledger entries, register the unit and write its outbox entry using the **same** handle. Publish no external effect from inside this transaction.
+3. Prove atomic rollback by failing between writes. For a lost acknowledgement, inspect committed state on a fresh restricted-role connection by operation ID before retrying. This proves current-history idempotency, not resilience to a database restore.
 
-- **Postgres adapter**: `TxHandle` wraps `sqlx::Transaction<'_, Postgres>`; `balance_for_update` uses `SELECT … FOR UPDATE`; idempotency is a `UNIQUE` constraint, so a duplicate becomes `AppendOutcome::AlreadyApplied`, not an error.
-- **In-memory fake** (`testkit`): a `Mutex<HashMap>` that obeys the same contract, for fast application tests.
-- **One contract test suite per port**, run against **both** the fake and the Postgres adapter. If the fake and the real thing disagree, the suite fails. This is what keeps fakes honest.
-
-### 4.2 Use case shape
-
-```rust
-pub struct ConfirmDebit<U, L, G> { uow: U, ledger: L, units: G, clock: Arc<dyn Clock> }
-
-impl<U: UnitOfWorkFactory, L: LedgerRepository, G: UnitRegistrar> ConfirmDebit<U, L, G> {
-    pub async fn execute(&self, cmd: ConfirmDebitCmd) -> Result<ConfirmOutcome, WalletError> {
-        let mut tx = self.uow.begin().await?;
-        let balance = self.ledger.balance_for_update(tx.handle(), cmd.wallet).await?;
-        let quote = cmd.quote.verify(self.clock.now())?;           // stale price → PriceChanged
-        let debit = LedgerTxn::debit(cmd.wallet, quote.total(), cmd.unit_id)?; // key debit:<unit_id>
-        balance.checked_sub(quote.total()).ok_or(WalletError::Insufficient)?;
-        match self.ledger.append(tx.handle(), &debit).await? {
-            AppendOutcome::AlreadyApplied => { tx.rollback().await?; Ok(ConfirmOutcome::Duplicate) }
-            AppendOutcome::Appended => {
-                self.units.register(tx.handle(), &cmd.unit_spec, &quote).await?; // unit + outbox row
-                tx.commit().await?;
-                Ok(ConfirmOutcome::Confirmed)
-            }
-        }
-    }
-}
-```
-
-Generics give zero-cost dispatch in production and let tests pass mocks or fakes. Use `Arc<dyn Trait>` only at the composition root if generic signatures get unwieldy.
+Use a shared transaction-aware fake store rather than independent maps per repository. Run the same contract on the fake and each real adapter, including concurrent independent connections for the real locking case. A 003 test driver for a future 005 consumer is not a shipped generation service.
 
 ### 4.3 Domain rules as types
 
@@ -217,11 +180,11 @@ Generics give zero-cost dispatch in production and let tests pass mocks or fakes
 - **Askama templates** in `crates/web/templates`, one base layout per surface (`tryon.html`, `studio.html`, `console.html`) so the two voices and navigations stay separate.
 - `<html lang="{{ locale }}" dir="{{ dir }}">` from the request's locale; CSS uses **logical properties** (`margin-inline-start`, `padding-block`) so RTL works without a second stylesheet.
 - **Design tokens** from Technical Spec §12.2 as CSS custom properties, with `prefers-color-scheme` and a manual override for light/dark/system.
-- **htmx** for partial updates: filter panels, selection summary, card actions, generation status polling. Every htmx endpoint also works as a full-page GET (progressive enhancement, keyboard and screen-reader friendly).
+- **htmx** for partial updates: filter panels, selection summary, card actions, generation status polling. Provide full-page navigation and ordinary validated POST forms without htmx; never turn a mutation into a GET. Preserve unsaved edits on language/theme changes without persisting drafts.
 - **Generation status**: Server-Sent Events from axum for live card/try-on state, with polling fallback.
 - **i18n**: Fluent `.ftl` files per surface; message keys match the copy keys in Technical Spec §12.7; a test fails if any key exists in one locale but not the other.
 - **Fonts and assets** self-hosted (Vazirmatn WOFF2, htmx, Lottie JSON); no third-party CDNs.
-- **Security headers**: strict CSP (no inline scripts except hashed), `SameSite=Lax` session cookie on the single host (Q01), CSRF tokens on all forms and htmx requests.
+- **Security headers**: strict CSP with locally served scripts and no inline handlers, `SameSite=Lax` session cookie on the single host (Q01), CSRF tokens on all forms and htmx requests.
 - **PWA**: `manifest.webmanifest` + a small service worker for the offline page and static caching only; never caches money or generation responses.
 
 ## 6. JSON API, OpenAPI and Swagger UI
@@ -231,8 +194,8 @@ Generics give zero-cost dispatch in production and let tests pass mocks or fakes
 | Scope | All JSON endpoints under `/api/v1`: wallet and payment callbacks, generation status, partner widget/API (feature 015), console data endpoints, health |
 | HTML routes | Not in OpenAPI (they return HTML), but each has an HTTP test |
 | Generation | `utoipa` derives (`#[utoipa::path]`, `ToSchema`) on handlers and DTOs; routes registered through `utoipa_axum::router::OpenApiRouter` so a route can't exist without its spec |
-| UI | `utoipa_swagger_ui::SwaggerUi::new("/api/docs").url("/api/openapi.json", ApiDoc::openapi())` |
-| Exposure | Open in dev and staging; behind admin auth in production |
+| UI | Extend the delivered `/api/docs` initializer and same-origin `/api/v1/openapi.json`; keep local assets and strict CSP |
+| Exposure | Admin authentication in production; retain the explicit Foundation dev/staging exposure policy. Test the authenticated journey, not just asset retrieval |
 | Spec in repo | `tankhor openapi > docs/openapi.json`; CI fails if the committed file differs from the generated one (`insta` snapshot or diff) |
 | Contract tests | For each documented endpoint: response status and body validated against the generated schema in HTTP tests |
 | Errors | One `application/problem+json` error schema (RFC 9457) for every endpoint |
@@ -248,7 +211,7 @@ Generics give zero-cost dispatch in production and let tests pass mocks or fakes
 4. Make it pass with the simplest code. Refactor with all tests green.
 5. Repeat inward/outward until the outer test passes.
 6. Add the **integration test** for any new adapter method (Testcontainers), and run the port's **contract suite** against both fake and real adapter.
-7. Commit: test and code together, message cites the AC/FR ID.
+7. Report the task’s own evidence and the applicable workspace gates separately. The owner reviews and commits unless explicitly authorized otherwise.
 
 Spec Kit's `tasks.md` must put every test task **before** the implementation task it drives. `/speckit.analyze` should flag any implementation task without a preceding test task.
 
@@ -258,11 +221,11 @@ Spec Kit's `tasks.md` must put every test task **before** the implementation tas
 | --- | --- | --- | --- | --- | --- |
 | **Unit** | `#[cfg(test)] mod tests` beside the code in context crates | Nothing (pure) | std test, `proptest` | Domain rules and invariants | < 1 ms each |
 | **Mock** | `crates/<ctx>/tests/` or in-module | Mocked ports | `mockall` | Use case calls the right ports, in the right order, the right number of times (e.g. debit once, never on validation failure) | < 10 ms |
-| **Fake / behaviour** | `crates/<ctx>/tests/` | In-memory fakes from `testkit` | std, `proptest` | Use case outcomes and state across several calls | < 50 ms |
+| **Fake / behaviour** | `crates/testkit/tests/` (no context → testkit cycle) | In-memory fakes from `testkit` | std, `proptest` | Use case outcomes and state across several calls | < 50 ms |
 | **Contract** | `crates/testkit/src/contracts/` | Fake **and** real adapter | shared test fns | Fake and adapter honour the same port contract | — |
 | **Integration** | `crates/infra-*/tests/` | Real Postgres, MinIO (Testcontainers); `wiremock` for HTTP vendors | `testcontainers-modules`, `wiremock`, `sqlx` | SQL, constraints, locking, idempotency, signed URLs, vendor protocol | seconds |
 | **HTTP / template** | `crates/web/tests/` | Router with fakes or with Testcontainers | `tower::ServiceExt::oneshot`, `scraper`, `insta` | Routes, auth, CSRF, status codes, HTML structure, RTL/LTR, i18n keys, OpenAPI schema conformance | < 100 ms with fakes |
-| **End-to-end** | `e2e/` | Full stack in docker-compose | Playwright or `fantoccini` | Journeys J1–J5 on real browsers | minutes (nightly + pre-release) |
+| **End-to-end** | `e2e/` | Isolated fake/real executables, disposable per-test state | Pinned Playwright | Journeys J1–J5 on real browsers | minutes (nightly + pre-release) |
 
 **Mocks vs fakes rule:** use **mocks** to assert interactions that matter for correctness (charging, refunding, notifying, calling a vendor exactly once). Use **fakes** to test behaviour and state. Don't mock what you own when a fake is simpler, and never mock types you don't own (`sqlx`, `reqwest`): wrap them in a port first.
 
@@ -288,7 +251,7 @@ Spec Kit's `tasks.md` must put every test task **before** the implementation tas
 | `cargo nextest run --profile ci` (unit, mock, fake, HTTP) | Must pass |
 | Integration suite (Testcontainers) | Must pass on every PR touching `infra-*`, `wallet`, `generation`; nightly for all |
 | Line coverage (`cargo llvm-cov`) | ≥ 90% in `kernel`, `wallet`, `generation`, `identity`; ≥ 80% elsewhere *(proposed)* |
-| Mutation score (`cargo mutants`) | ≥ 85% caught in `wallet` and `generation` domain modules *(proposed)*; nightly |
+| Mutation score (`cargo mutants`) | Nightly on delivered `wallet` and `generation` domain modules; review surviving mutations. 85% remains proposed, not a pass/fail gate |
 | `cargo deny check` | No banned deps in context crates; no unapproved licences; no advisories |
 | `sqlx` offline data | `.sqlx/` up to date |
 | OpenAPI | Committed `docs/openapi.json` equals generated |
@@ -296,7 +259,7 @@ Spec Kit's `tasks.md` must put every test task **before** the implementation tas
 
 ## 8. Spec Kit constitution (Rust)
 
-Run once, replacing the earlier Go version:
+Historical bootstrap prompt, **not** an instruction for 002–015. Use the live constitution; do not regenerate or replace it:
 
 ```text
 /speckit.constitution
@@ -341,7 +304,7 @@ VIII. Traceability and simplicity.
 
 ## 9. `AGENTS.md`
 
-Put this at the repo root. OpenCode reads it every turn, so the rules apply during `/speckit.implement`, not only during planning.
+Historical bootstrap template. The repository already has a maintained `AGENTS.md`; read it for 002–015 rather than copying this earlier template over it.
 
 ````markdown
 # Tankhor — agent rules
@@ -389,21 +352,21 @@ Each feature below has two prompts, run in this order:
 3. **Plan** — the Rust HOW: crates, ports, adapters, tables, and the test plan before implementation.
 4. `/speckit.checklist` → `/speckit.tasks` → `/speckit.analyze` → `/speckit.implement` → `/speckit.converge` until converged.
 
-Save each prompt as `docs/prompts/NNN-specify.md` and `docs/prompts/NNN-plan.md` and run `/speckit.specify @docs/prompts/NNN-specify.md` if you prefer files over pasting. Every prompt assumes the constitution in §8 and `AGENTS.md` in §9.
+Save each prompt as `docs/prompts/NNN-specify.md` and `docs/prompts/NNN-plan.md` and run `/speckit.specify @docs/prompts/NNN-specify.md` if you prefer files over pasting. For 002–015, read the live files linked above, not the historical templates in §§8–9. `docs/prompts/` is an optional export location, not a prerequisite.
 
 **Specify rules baked into every specify prompt:** decisions Q01–Q41 are final; `[NEEDS CLARIFICATION: …]` only for genuine gaps; every requirement cites PRD IDs (`FR-*`, `AC-*`, `GR*`); explicit out-of-scope list; measurable success criteria.
 
-**Plan common block** — every plan prompt below starts with `[COMMON BLOCK]`; replace it with this text, or save it once as `docs/prompts/plan-common.md` and reference it with `@`:
+**Plan common block (002–015)** — each plan starts with `[COMMON BLOCK]`. Paste the block below in its place; when using a saved plan prompt, include the block rather than leaving the placeholder unresolved:
 
 ```text
-STACK AND RULES: @docs/tankhor-rust-implementation-pack.md (sections 2–7) and the constitution.
-Plan must include:
-- Crates touched and new modules (domain/, application/, ports/ per context; infra-* adapters; web; worker; testkit).
-- Every port as an async trait (mockall-able), its in-memory fake in testkit, its real adapter, and its contract test suite.
-- Data model: Postgres tables, constraints (UNIQUE, CHECK, FK), indexes, sqlx migrations; nothing in the domain depends on them.
-- Test plan BEFORE implementation, by layer (unit, mock, fake, contract, integration with testcontainers/wiremock, HTTP/template, E2E), naming the AC-*/FR-*/GR* each test proves.
-- HTML routes (askama templates, htmx partials, Fluent keys fa+en) and JSON routes (/api/v1, utoipa, problem+json) separately.
-- research.md: open technical questions only; product decisions Q01–Q41 are final.
+Read @AGENTS.md, @.specify/memory/constitution.md, @docs/development.md and @specs/001-admin-foundation/knowledge/README.md. Keep Q01–Q41 and product scope fixed. The feature-specific items below are proposed design names, not evidence that those crates, routes, or ports already exist.
+- Inventory what is delivered, what this feature owns, and what belongs to a later feature. For each cross-feature seam name the owner, contract and test that will prove real integration. Do not ship a fake, placeholder or enabled flag to bridge an undelivered dependency.
+- For each new/changed port list its trait, positive service mock interaction, shared contract, transaction-aware fake and runners for every real implementation. Pass the contract on the fake before writing the adapter. Use one application-wide adapter mode. Keep SQLx inspection inside permitted adapters/testkit, not app dev-dependencies.
+- Specify transaction owner, commit/rollback boundaries, stable operation key, conflict and retry outcomes. For changed checked SQL, plan additive migrations, restricted-role tests, online preparation/freshness and the locked offline all-target build. Inspect contested commits through independent connections.
+- Name each task’s driver, expected observable failure, prerequisites and owning FR/AC/GR. Separate fixture setup, behavior, remediation and checkpoint tasks. If a test already passes, record it; never fabricate a RED or expand a setup task to implement an unrelated product feature.
+- Separate HTML/full-page and enhanced flows from versioned JSON routes. For delivered journeys reuse both guarded Playwright projects, per-test isolation and strict CSP. Test the rendered outcome and the full project, not discovery alone.
+- Define the final gate and evidence owner before implementation. Trace new ports/tests in the active feature, not by editing the accepted 001 ledger. Validate preceding tasks before checking the checkpoint itself. Coverage and mutation rules are those in §7.4 and the live constitution. Keep physical-device, vendor, legal and release evidence distinct from local fixture passes.
+
 ```
 
 ### Feature order
@@ -418,12 +381,12 @@ Plan must include:
 | 006 | Content, catalogue and publishing workflow | FR-CON-05–09, 24, 29–31; E3 data | 001, 004 |
 | 007 | Try It On: discovery, try-on creation, fitting room, result | E3, E4, E5 | 002–006 |
 | 008 | Buyer library: Try-ons, compare, Set aside, photos, profile | E6 | 007 |
-| 009 | Studio lobby and step 1 selection | E7, E8 | 002, 006 |
-| 010 | Studio step 2 assembly and Create | E9 | 003, 004, 009 |
+| 009 | Studio lobby and step 1 selection | E7, E8 | 002, 003, 006 |
+| 010 | Studio step 2 assembly and Create | E9 | 003, 004, 005, 009 |
 | 011 | Studio generation page and Projects | E10 | 005, 010 |
-| 012 | Studio library, Saved, store profile, Share and publication review | E11; FR-CON-26 | 011 |
-| 013 | Notifications, help, maintenance, reports and operations | E13; FR-CON-20, 21, 35, 38 | 005, 007, 011 |
-| 014 | Landing and PWA | E1, E16 | 007, 009 |
+| 012 | Studio library, Saved, store profile, Share and publication review | E11; FR-CON-26 | 004, 006, 011; 003 for paid Share |
+| 013 | Notifications, help, maintenance, reports and operations | E13; FR-CON-20, 21, 35, 38 | 001, 003, 005, 007, 011 |
+| 014 | Landing and PWA | E1, E16 | 006, 007, 009 |
 | 015 | Built-but-OFF: partner widget/API, percentage rollout, usage caps, ticketing, external notifications | E15; FR-CON-33, 34; FR-NTF-02, 04 | all |
 
 ---
@@ -612,8 +575,8 @@ SUCCESS CRITERIA:
 Feature 002 — identity crate + infra-sms.
 - Domain: PhoneNumber (normalise +98/0/Persian digits; proptest round-trips), OtpChallenge (hashed code, expiry, attempts, single use), Session, Account lifecycle state machine (active, blocked, deletion_pending{until}, deleted), OriginContext (garment/target, ring model, sample, return path) carried through sign-in.
 - Ports: AccountRepository, OtpRepository, SessionRepository, SmsSender (primary/secondary), RateLimiter, Settings (recovery window).
-- Application: RequestOtp (rate limit, failover SmsSender), VerifyOtp (create on first verify), SignOut (all surfaces in browser), RequestDeletion (needs wallet balance via a WalletQuery port — read-only, implemented in 003), Restore, FinaliseDeletion (worker sweep; emits AccountDeleted for wallet forfeiture), ChangePhone.
-- infra-sms: two adapters behind SmsSender + FailoverSmsSender decorator; wiremock tests for both and for failover.
+- Application: RequestOtp (rate limit, failover SmsSender), VerifyOtp (create on first verify), SignOut (all surfaces in browser), RequestDeletion (needs wallet balance via a WalletQuery port — read-only, implemented in 003), Restore, FinaliseDeletion (worker sweep), ChangePhone. Specify the handoff to 003 for pending payments and forfeiture: do not mark financial settlement complete from an emitted event alone, or invent a zero balance while wallet is absent. Record the cross-feature acceptance case in 003.
+- Reuse the existing Kavenegar/SMS.ir transport adapters where their contract fits. Keep failover, rate limits and retry decisions in the application service, not in an adapter calling another adapter. Reuse neither admin sessions nor enrollment proofs for end users. Exercise both providers against controlled loopback endpoints and verify the actual delivered code via the user flow.
 - web: sign-in pages and htmx steps; origin carried in a signed, short-lived server-side state (not in query strings); session cookie HttpOnly Secure SameSite=Lax on the single host.
 - worker: deletion-window sweep (clock-controlled).
 Tests first: every OriginContext variant round-trips through sign-in (HTTP); OTP expiry/single-use/rate limits (unit + integration); failover when SMS primary returns 5xx (wiremock); deletion day 29 restore vs day 31 finalise (fake clock); sign-out on Studio ends Try It On session (HTTP).
@@ -721,7 +684,7 @@ Tests first:
 - 50 concurrent ConfirmDebit on one wallet → only affordable ones succeed (integration).
 - Mock test: ConfirmDebit never calls UnitRegistrar when quote is stale or balance insufficient.
 - Reconciler resolves unknown → succeeded exactly once (wiremock + fake clock).
-- cargo-mutants target ≥ 85% on wallet::domain.
+- Run nightly wallet-domain mutations and review surviving mutations. The proposed 85% score is not an acceptance threshold. Exercise duplicate callback and conflicting reuse with independent connections and inspect the committed entries after a lost response.
 ```
 
 ---
@@ -813,11 +776,11 @@ SUCCESS CRITERIA:
 Feature 004 — media crate + infra-storage + infra-image.
 - Domain: ValidatedImage (only via ImageValidator), UploadLimits (from Settings: 15 MB, JPEG/PNG/WebP/HEIC, ≥512 px), PersonalPhoto {temporary(expires), permanent(consent)}, PhotoGallery (max 5, one default), StudioUpload {library | temporary(expires)}, SaveAllUploads setting (default ON), MediaRef; outputs are separate MediaRef kinds never pointing to inputs.
 - Ports: MediaRepository, ObjectStore (put, signed_get(ttl), delete), ImageProcessor (detect real type, dimensions, re-encode, strip metadata), ConsentRepository, AdminMediaAccess (requires TicketId), Settings.
-- Application: ValidateAndStore, GrantConsentAndPromote, SetDefaultPhoto, DeletePhoto (retain-for-running-job rule), ToggleSaveAll (affects future uploads only), RetentionSweep (worker), AdminViewMedia (ticket required, audited via admin AuditRepository).
+- Application: ValidateAndStore, GrantConsentAndPromote, SetDefaultPhoto, DeletePhoto (retain-for-running-job rule), ToggleSaveAll (affects future uploads only), RetentionSweep (worker), AdminViewMedia (independent case authorization required, with attributable audit through the owning service/port).
 - infra-storage: S3 adapter tested against MinIO (testcontainers): private bucket, signed URL expiry, delete.
 - infra-image: image + HEIC decode; property tests that metadata (EXIF GPS) is gone after re-encode.
 - web: upload partial (htmx, progress, specific error messages), consent dialog, My Photos page shell (full UI in 008), library upload page shell (full UI in 012).
-Tests first: limit boundaries 15 MB / 512 px / extension spoofing (unit + integration); signed URL expires (MinIO); admin view without ticket rejected (HTTP, GR6); output survives input expiry (fake clock, behaviour); sixth permanent photo requires removal choice (fake).
+Tests first: limit boundaries 15 MB / 512 px / extension spoofing (unit + integration); signed URL expires (MinIO); admin view without a linked report/support case rejected before issuing a media URL (HTTP, GR6; do not require the optional 015 ticketing UI); output survives input expiry (fake clock, behaviour); sixth permanent photo requires removal choice (fake).
 ```
 
 ---
@@ -914,7 +877,7 @@ Feature 005 — generation crate + infra-ai + worker loop.
 - Application: Dispatch (budget guard → route → attempt), CompleteAttempt (store output, verify spec, succeed in one tx), FailAttempt (retry or fail + PostReturn in same tx via wallet port), DiscardLateResult, TestProviderConnection (no user charge), SetEmergencyStop.
 - infra-postgres: generation_unit, attempt, job (FOR UPDATE SKIP LOCKED leasing), outbox; relay in worker.
 - infra-ai: adapters with timeouts, idempotent attempt ids; wiremock fakes for each vendor.
-- worker: lease loop with graceful shutdown, OpenTelemetry span per unit.
+- worker: lease loop with graceful shutdown and a trace per unit. Test a lost acknowledgement and a late provider result separately: a stale lease must not finalize a newer attempt or post a second return. Verify durable unit/debit/return/outbox state on a fresh connection.
 - console: AI config pages (primary/backup per capability, fallback toggle ON, cost cap), emergency stop page; JSON /api/v1/units/{id} status (documented); SSE stream for live state.
 Tests first: fault-injection matrix (timeout, 5xx, slow success after timeout, malformed output, primary down → backup, both down) asserting one debit and ≤ 1 return (GR3) and no success outcome for failures (GR8); cost cap stops dispatch, running attempts finish (GR7); emergency stop blocks new confirms only; lease expiry re-queues without double processing (integration, two workers); load test harness for 2× 1,000/day.
 ```
@@ -1005,7 +968,7 @@ SUCCESS CRITERIA:
 /speckit.plan
 [COMMON BLOCK]
 Feature 006 — catalog crate.
-- Domain: Garment, Outfit (parts, exactly one target per try-on entry), StudioModel, StudioStyle (premium, compatible models), SampleProject, Licence (holder, scope, expiry), Store + AllowedHost, PageContent, UiString (fa+en), ContentVersion (draft → approved(hash) → published, rollback), DisplayOrder.
+- Domain: Garment, Outfit (parts, exactly one target per try-on entry), StudioModel, StudioStyle (premium, compatible models), SampleProject, Licence (holder, scope, expiry), Store + AllowedHost, PageContent, UiString (fa+en), ContentVersion (extend the 001 reviewed-change pattern: rollback opens a new draft; only fresh preview, approval and publication change live state), DisplayOrder.
 - Ports: CatalogRepository, LicenceRepository, StoreRepository, ContentVersionRepository, CsvImportStaging, MediaStore (from 004).
 - Application: EditDraft, PreviewVersion, Approve, Publish/Schedule, Rollback, ImportCsv (stage → validate per row → publish one version → report), ExpireLicences (worker: hide items, keep user results), ManageAllowlist.
 - CSV: UTF-8 with BOM detection, one file per entity, "|" relation lists; streaming parser; per-row error model.
@@ -1106,7 +1069,7 @@ Feature 007 — tryon crate (journey) + web templates for gallery, detail, creat
 - Application: BrowseGallery (filters, search, cursor paging), OpenDetail, StartTryOn (origin-preserving), FetchLinkGarment (allowlist → candidates → user picks), Review, Confirm (Idempotency-Key → wallet ConfirmDebit + unit), GetFittingRoomState, GetResult, Regenerate, ChangeOutfit, DeleteResult.
 - infra: LinkFetcher adapter (reqwest behind the port) with wiremock tests incl. redirect to non-allowlisted host and to 10.0.0.0/8.
 - web: askama pages (gallery masonry, detail, create flow as one page with htmx steps, review, fitting room with curtain + SSE status, result); Web Share Level 2 with file + download fallback (small vendored JS module); Fluent keys from tech spec §12.7 Try It On column; «تو» voice.
-- Back-navigation state: filters/query/cursor in URL; scroll restored via htmx history.
+- Back-navigation state: safe filters/query/cursor in URL; restore scroll and selection on return. Exercise J1/J2 across independently provisioned fake and real projects. After top-up or reauthentication, assert the preserved review is still uncharged until explicit confirmation.
 Tests first: AC-DSC-1..4, AC-TRY-1..6, AC-RES-1..4 each as HTTP tests with fakes; non-allowlisted link never fetched (mock asserts LinkFetcher not called); double-tap confirm → one debit (GR1); failed unit shows returned only after return posted (GR8); no price/fabric strings in any Try It On template (template test); E2E J1 and J2.
 ```
 
@@ -1185,7 +1148,7 @@ Feature 008 — tryon crate library modules + web pages.
 - Domain: TryOnsList (successful results only), CompareSet (1..=3, typed so a 4th cannot be inserted), SetAsideList (idempotent add), PhotoGallery view (from 004), BuyerProfile {height_cm?, weight_kg?} with plausible ranges.
 - Ports: ResultRepository, SetAsideRepository, ProfileRepository, ProviderCapabilities (does active try-on provider use height/weight?).
 - Application: ListTryOns (cursor), ToggleCompare, OpenCompare, AddSetAside, RemoveSetAside, UpdateProfile, BuyerNav (balance + producible estimate from real prices).
-- web: Try-ons grid, compare view (scroll/tabs on mobile), «نشون‌کرده‌ها» page, My Photos page, profile page with yellow "!" badge (aria-label "Optional profile completion"), buyer nav without any Studio link.
+- web: In each locale verify that personal list state is owner-scoped, navigation preserves the selected results, and removal changes only the intended list. Try-ons grid, compare view (scroll/tabs on mobile), «نشون‌کرده‌ها» page, My Photos page, profile page with yellow "!" badge (aria-label "Optional profile completion"), buyer nav without any Studio link.
 Tests first: CompareSet rejects 4th (unit, proptest); AC-LIB-1..4 (HTTP); removing set-aside never deletes results (behaviour); profile copy never claims better results when ProviderCapabilities says unused (template test); no "/studio" href in any Try It On template (template test, R161).
 ```
 
@@ -1264,6 +1227,7 @@ SUCCESS CRITERIA:
 Feature 009 — studio crate (selection) + web lobby and step 1.
 - Domain: Selection (shared by Styles and Models views; set semantics, no duplicates from "select all"), SelectionSummary (count, total from Quote per style + default output type), CardLimit (50 from Settings), BuildOrigin {button | ring(model) | sample(project)}, Compatibility (style ↔ model).
 - Ports: CatalogQuery (styles, models, samples), PriceQuery (003), DraftRepository (shared with 010; JSONB document + version column for optimistic concurrency), Settings.
+- Verify the delivered full-page and enhanced routes preserve unsaved selection across preference changes; assert the selected IDs and total, not just a redirect.
 - Application: StartBuild(origin) (ring → preselect all model styles; sample → hand off to 010 with sample cards), Select, Deselect, SelectAllForModel (truncate to limit with explanation), ApplyFilters, Next.
 - web: lobby (poster video with pause, ring with keyboard controls and stop, showcase), step 1 with two views as htmx tabs over the same selection, filter drawer with chips, sticky summary; «شما» voice.
 Tests first: viewing detail/profile never changes Selection (mock: DraftRepository.save not called with changes); select-all never duplicates (proptest); 48 + select-all(5) → 50 with explanation (unit); AC-LOB-1..3, AC-SEL-1..3 (HTTP); reduced-motion disables ring auto-rotation (template test); draft version conflict across two tabs (integration).
@@ -1349,7 +1313,7 @@ Feature 010 — studio crate (assembly) + web step 2.
 - Domain: Assembly (cards ≤ 50), Card {style, model, pose, settings, slot: Empty | Assigned(MediaRef), output: Image|Video, recolour: Option<Colour>}, Colour (exact value + swatch), CardPrice = base(output) + premium + recolour, ProjectTotal, UndoStack (at least last edit), AutoDraft (expires 30 d from last activity), CreateReadiness (Blocked{empty_count} | Ready).
 - Ports: DraftRepository (from 009), SavedProjectRepository, MediaService (004), QuoteService + ConfirmDebit (003), GenerationService (005).
 - Application: AssignImage, ReplaceImage, RemoveImage, DeleteCard, DuplicateCard (empty slot), SetOutputType, ToggleRecolour, SetColour, Undo, Back, SaveProject, PrepareCreate (itemised confirmation), ConfirmCreate (one debit per card inside one UoW + one unit per card; Idempotency-Key).
-- worker: draft expiry sweep.
+- worker: draft expiry sweep. Exercise duplicate and conflicting Create requests with stable operation identity; inspect the committed card debits, units and outbox rows after rollback and retry. A cancellation, Back, Undo or return from top-up is not confirmation.
 - web: card grid with curtain slots, per-card menu, image picker (library | upload), colour picker, sticky total, confirmation dialog with "Add another style?" path.
 Tests first: total == Σ card prices for random assemblies (proptest); duplicate never copies image (unit); Create blocked with empty cards (unit + HTTP, AC-ASM-3); Undo restores deleted card with image (unit); ConfirmCreate double submit → one debit per card (integration, GR1); price change between prepare and confirm → PriceChanged (mock); draft day 29 vs 31 (fake clock, AC-ASM-5).
 ```
@@ -1418,7 +1382,7 @@ SUCCESS CRITERIA:
 [COMMON BLOCK]
 Feature 011 — studio crate (projects) + web generation page and Projects.
 - Domain: Project {in_production | completed{summary}}, ProjectSummary {ready, failed, returned_tokens, zero_success flag}, CardView state from generation outcomes.
-- Ports: ProjectRepository, GenerationQuery (005), OutcomeSubscriber (outbox events), NotificationPort (013, mocked here).
+- Ports: ProjectRepository, GenerationQuery (005), OutcomeSubscriber (outbox events), NotificationPort (delivery owned by 013). Test 011’s terminal-event handoff and idempotency here. Defer proof of user-visible notification delivery until wired in 013; do not ship a mock as delivery.
 - Application: OnCardOutcome (update project; on all-final → complete + final summary notification; never "all ready" with failures), ListProjects(group), ProjectDetail, BrowseOutputs(by project | model | style), DownloadOutput (signed URL).
 - web: generation page with per-card curtain, SSE updates, "N of M ready" counter; Projects with two tabs; output browser.
 Tests first: first ready card visible before others (HTTP with fake outcomes, AC-GEN-1); 2 failures → summary and no "all ready" (behaviour, GR8, AC-GEN-2); download serves files matching OutputSpec (integration with MinIO, AC-GEN-3); out-of-order and duplicate outcome events are idempotent (proptest).
@@ -1488,7 +1452,7 @@ SUCCESS CRITERIA:
 [COMMON BLOCK]
 Feature 012 — studio crate (library, saved, store, share) + catalog publication hook + console review.
 - Domain: LibraryItem (categories, tags, stock), Saved {model | style | assembly}, StoreProfile (one per account), ShareRequest state machine (not_submitted, pending_review, approved, rejected{reason}, withdrawn), ShareEligibility (store name + valid link), PaidShare (behind flag; price from 003).
-- Ports: LibraryRepository, SavedRepository, StoreRepository, ShareRepository, PublicGalleryPublisher (006), FlagQuery (001), WalletService (paid share).
+- Ports: LibraryRepository, SavedRepository, StoreRepository, ShareRepository, PublicGalleryPublisher (006), FlagQuery (001), WalletService (paid share). Wire paid Share to its existing flag only with verified pricing, one-charge and OFF-path evidence. Keep production OFF; an ON test is an isolated fixture, not a launch decision.
 - Application: ManageLibrary, SaveItem, ResumeSavedAssembly (validates references), UpdateStore, SubmitShare, CancelShare, ReviewShare (admin approve/reject), WithdrawShare (immediate unpublish), ChargePaidShare (flag ON only).
 - web: library page, Saved (three tabs), Studio sidebar layout, store profile, share dialogs, console review queue.
 Tests first: unapproved output never public (HTTP, AC-STO-*); withdraw → next public request 404/hidden (integration); invalid saved reference blocks generation (behaviour); paid share ON charges once, OFF free (mock + flag); saves independent of projects/library on delete (behaviour).
@@ -1564,7 +1528,7 @@ Feature 013 — notify + reporting crates + console ops.
 - notify: Notification {type, subject link, read}, NotificationRepository, Publisher subscribed to outbox events (try-on ready, studio output ready, project summary, tokens returned, share decision); notification list page; SSE badge.
 - reporting: KPI definitions K1–K10 + north star as versioned definitions; GuardrailCheck GR1–GR9 as scheduled SQL checks with alert on breach; finance views (cash in, recognised revenue at spend, liability, forfeited, AI cost at invoice-date FX, estimated profit with method); per-garment and per-brand catalogue stats; Studio usage stats. Event ingestion table partitioned by month, client events with event_id dedup.
 - Console: dashboards (server-rendered charts as SVG from templates), user management (block with duration, deactivate), maintenance banners per surface, backup status, alert routing.
-- Ops: backup = Postgres base backup + WAL archiving to object storage; restore runbook and an automated restore-drill job asserting RPO 1 h / RTO 4 h in staging.
+- Ops: plan PostgreSQL base backup and WAL archiving plus a staging drill measuring actual recovery point/time (targets 1 h/4 h). Carry forward the 001 restore checklist: locally verified operator intent, coordinator evidence, and one-use maintenance grant are distinct. Current-database idempotency does not prove rollback resistance. Keep production restore closed pending independent journal/Test X evidence, fencing and owner reconciliation; a passing rehearsal or fake must not reopen it.
 - JSON: /api/v1/admin/reports/* (documented, admin-only).
 Tests first: each guardrail check fires on a seeded breach (integration); dedup of duplicate client events (integration); notification deep links per type (HTTP); block keeps balance and refuses spend (behaviour across 003); KPI definition change keeps history (unit).
 ```
@@ -1634,6 +1598,7 @@ SUCCESS CRITERIA:
 Feature 014 — web landing + PWA.
 - Landing template with curtain (CSS + Lottie from in-house designer, reduced-motion still), two tiles, intro, footer; content from catalog PageContent (006); deep links skip intro.
 - PWA: manifest.webmanifest (FA/EN names, icons), service worker limited to static assets + offline page; never caches HTML for money or generation routes; iOS meta tags.
+- Exercise the actual browser offline → online transition without caching authenticated pages, signed URLs or personal responses. Keep physical-device installation, approved assets and token freeze separate from Chromium fixture evidence.
 - Performance budget: LCP ≤ 2.5 s p75 mid-range 4G, INP ≤ 200 ms (proposed); image srcset, preload Vazirmatn, compression via tower-http.
 Tests first: AC-LND-1..4 (HTTP/template); no Studio link from Try It On (template); service worker never caches /api/v1/* or wallet/generation pages (unit test on SW route table + E2E offline check); Lighthouse CI budget in nightly.
 ```
@@ -1714,18 +1679,20 @@ Feature 015 — widget/API, percentage rollout, usage caps, ticketing, external 
 - Usage caps: policy in admin settings; enforced in Confirm paths of 007 and 010 via a UsagePolicy port.
 - Ticketing: ticket crate module in notify or admin; ticket id usable by AdminViewMedia (004).
 - External notifications: ChannelSender port with push (Web Push/VAPID), SMS (reuse infra-sms), email adapters; per-channel opt-in records.
-- OFF behaviour: no UI traces; APIs return problem+json "not_enabled" (documented).
+- OFF behaviour: no UI traces; APIs return problem+json "not_enabled" (documented). Use the 001 capability/readiness inventory: registration of an OFF flag was not delivery. Verify each owning implementation in isolated ON and OFF states, including third-party-cookie-blocked partner sign-in. Do not turn on launch flags to obtain evidence; paid Share remains owned by 012.
 Tests first: every capability ON and OFF end-to-end (HTTP + E2E sample partner page with third-party cookies blocked); rollout stability (proptest); cap refusal leaves balance untouched (behaviour); opt-out stops delivery (wiremock); OpenAPI includes widget endpoints with security schemes.
 ```
 
-## 11. Order of work and first week
+## 11. Original bootstrap schedule (historical)
+
+For 002 onward, start at the next feature in §10; do not rerun `specify init`, replace `AGENTS.md`, or regenerate 001. Use the existing checked-in commands and baseline.
 
 | Day | Do |
 | --- | --- |
 | 1 | `specify init . --integration opencode --script sh`; copy docs; write `AGENTS.md`; run the constitution (§8). |
 | 1–2 | Feature 001 specify (§10) → clarify → plan (§10) → tasks → analyze. Review `tasks.md`: every implementation task must sit after its test task. |
 | 2–5 | `/speckit.implement` 001 in small batches; after each batch run `cargo nextest run` and read the diff. Converge. |
-| 5+ | 002 → 003. Do not start any UI-heavy feature until 003 and 005 pass their property and fault-injection suites. |
+| 5+ | 002 → 003. Follow the dependency table; do not claim a journey before its real prerequisites pass. |
 
 ## 12. Changes to other documents
 
@@ -1738,7 +1705,7 @@ Tests first: every capability ON and OFF end-to-end (HTTP + E2E sample partner p
 - [axum on docs.rs](https://docs.rs/crate/axum/latest) — 0.8.9
 - [askama_web on docs.rs](https://docs.rs/crate/askama_web/latest) — 0.16.0, feature `axum-0.8`
 - [sqlx on docs.rs](https://docs.rs/crate/sqlx/latest) — 0.9.0
-- [utoipa-swagger-ui on docs.rs](https://docs.rs/crate/utoipa-swagger-ui/latest) — 9.0.2, utoipa 5, axum feature
+- [utoipa-swagger-ui on docs.rs](https://docs.rs/crate/utoipa-swagger-ui/latest) — use the workspace versions and vendored features listed in §2
 - [testcontainers-modules on docs.rs](https://docs.rs/crate/testcontainers-modules/latest) — 0.15.0, testcontainers 0.27
 - [mockall on docs.rs](https://docs.rs/crate/mockall/latest) and [mockall async-trait guidance](https://docs.rs/mockall/latest/mockall/) — 0.15.0; `#[automock]` before `#[async_trait]`
 - [Spec Kit spec-driven guide](https://github.com/github/spec-kit/blob/main/spec-driven.md)
