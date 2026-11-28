@@ -27,6 +27,65 @@ use std::sync::{Arc, Mutex};
 mod fixture;
 
 #[tokio::test]
+async fn browser_enrollment_locator_uses_exact_protected_purpose() {
+    use admin::domain::{admin_state::EnrollmentPurpose, auth_state::AuthPurpose};
+    let store = StoreId::new();
+    let mut uow = MockUnitOfWork::new();
+    uow.expect_begin().once().returning(move |mode| {
+        assert_eq!(mode, TransactionMode::ReadOnly);
+        Ok(TxHandle::new(store, mode, ()))
+    });
+    uow.expect_rollback()
+        .once()
+        .returning(move |mut tx| tx.take::<()>(store));
+    let mut crypto = MockAdminAuthenticator::new();
+    crypto
+        .expect_token_digest()
+        .times(2)
+        .returning(|purpose, token| match purpose {
+            TokenPurpose::PrimaryProof => {
+                assert_eq!(token, fixture::secret("proof"));
+                Ok(fixture::check().reference)
+            }
+            TokenPurpose::Browser => {
+                assert_eq!(token, fixture::secret("browser"));
+                Ok(fixture::check().binding.browser)
+            }
+            _ => panic!("unexpected digest purpose"),
+        });
+    let mut sessions = MockSessionStore::new();
+    sessions
+        .expect_primary_binding()
+        .once()
+        .returning(|_, reference, browser, purpose, now| {
+            assert_eq!(reference, fixture::check().reference);
+            assert_eq!(browser, fixture::check().binding.browser);
+            assert_eq!(
+                purpose,
+                AuthPurpose::Enrollment(EnrollmentPurpose::Recovery)
+            );
+            assert_eq!(now, fixture::now());
+            Err(DomainError::forbidden(ErrorCode::PermissionDenied))
+        });
+    let mut clock = MockClock::new();
+    clock.expect_now().once().returning(|| Ok(fixture::now()));
+    let result = GetEnrollment {
+        uow: &uow,
+        admins: &MockAdminRepository::new(),
+        sessions: &sessions,
+        authenticator: &crypto,
+        clock: &clock,
+    }
+    .execute_browser(
+        fixture::secret("proof"),
+        fixture::secret("browser"),
+        EnrollmentPurpose::Recovery,
+    )
+    .await;
+    assert!(result.is_err());
+}
+
+#[tokio::test]
 async fn get_enrollment_validates_authorization_and_primary_proof_without_writes() {
     for scenario in [
         "valid",

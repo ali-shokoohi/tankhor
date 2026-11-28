@@ -56,6 +56,15 @@ pub struct CompletedSession {
     pub token: SecretBytes,
 }
 
+/// Seal only representable instants. Floor rather than round so a deadline can
+/// never move later. Live authorization checks still use the unmodified clock.
+pub(super) fn ceremony_instant(
+    time: time::OffsetDateTime,
+) -> Result<time::OffsetDateTime, DomainError> {
+    time.replace_microsecond(time.microsecond())
+        .map_err(|_| denied())
+}
+
 pub struct BeginPasskey<'a> {
     pub uow: &'a dyn UnitOfWork,
     pub admins: &'a dyn AdminRepository,
@@ -103,10 +112,11 @@ impl BeginPasskey<'_> {
         let state = AuthState::try_from(AuthInput {
             id: self.ids.next_challenge_id().await?,
             binding: binding.clone(),
-            primary_verified_at: Some(primary.state.primary_verified_at()),
-            created_at,
-            expires_at: expiry(created_at, self.policy.ceremony_ttl())?
-                .min(primary.state.expires_at()),
+            primary_verified_at: Some(ceremony_instant(primary.state.primary_verified_at())?),
+            created_at: ceremony_instant(created_at)?,
+            expires_at: ceremony_instant(
+                expiry(created_at, self.policy.ceremony_ttl())?.min(primary.state.expires_at()),
+            )?,
         })?;
         let request = start(&state, &credential, self.policy)?;
         let challenge = self.authenticator.begin_passkey(request).await?;

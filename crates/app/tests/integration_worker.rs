@@ -32,6 +32,72 @@ fn now() -> OffsetDateTime {
     time::macros::datetime!(2026-01-01 00:00 UTC)
 }
 
+#[tokio::test]
+async fn real_worker_recovers_committed_otp_after_http_process_exit() {
+    run_delivery_processes("receipt").await;
+}
+
+#[tokio::test]
+async fn same_pending_snapshot_is_delivered_on_restart_and_fenced_on_restore() {
+    run_delivery_processes("restore-pair").await;
+}
+
+#[tokio::test]
+async fn concurrent_workers_and_restart_do_not_replay_an_uncertain_send() {
+    run_delivery_processes("uncertain").await;
+}
+
+async fn run_delivery_processes(mode: &str) {
+    let database = testkit::fixtures::database::ProvisionedDatabaseUrls::create_from_env(&format!(
+        "worker_receipt_{}_{}",
+        mode.replace('-', "_"),
+        std::process::id()
+    ))
+    .await
+    .unwrap();
+    let config =
+        AppConfig::from_pairs([("TANKHOR_ENV", "development"), ("TANKHOR_ADAPTERS", "real")])
+            .unwrap();
+    app::migrate::run_migrate(&config, Some(database.migration_url()))
+        .await
+        .unwrap();
+    let mut command = std::process::Command::new("python3");
+    command
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/worker_receipt.py"
+        ))
+        .arg(env!("CARGO_BIN_EXE_app"))
+        .arg(mode)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("DATABASE_URL", database.runtime_url());
+    let restored = if mode == "restore-pair" {
+        let copy = testkit::fixtures::database::ProvisionedDatabaseUrls::create_from_env(&format!(
+            "worker_restored_{}",
+            std::process::id()
+        ))
+        .await
+        .unwrap();
+        command
+            .env("SNAPSHOT_OWNER_URL", database.migration_url())
+            .env("RESTORED_OWNER_URL", copy.migration_url())
+            .env("RESTORED_RUNTIME_URL", copy.runtime_url());
+        Some(copy)
+    } else {
+        None
+    };
+    let result = command.status().unwrap();
+    if let Some(copy) = restored {
+        copy.drop_database().await.unwrap();
+    }
+    database.drop_database().await.unwrap();
+    assert!(
+        result.success(),
+        "separate real worker must deliver the committed intent"
+    );
+}
+
 fn fake_config() -> AppConfig {
     AppConfig::from_pairs([("TANKHOR_ENV", "development"), ("TANKHOR_ADAPTERS", "fake")]).unwrap()
 }

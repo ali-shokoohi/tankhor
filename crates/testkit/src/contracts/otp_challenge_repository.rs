@@ -39,6 +39,95 @@ fn id(n: u8) -> ChallengeId {
 fn now() -> OffsetDateTime {
     OffsetDateTime::UNIX_EPOCH
 }
+
+/// Admission is bounded across identities and deduplicated within the exact
+/// browser ceremony; rollback cannot consume capacity or publish work.
+/// # Panics
+/// Panics if admission does not preserve these boundaries.
+pub async fn otp_intake_contract<H: OtpChallengeRepositoryContractHarness>(h: &H) {
+    use admin::{
+        domain::secrets::SecretBytes,
+        ports::{
+            admin_authenticator::OtpIntakeContext,
+            otp_challenge_repository::{Admission, OtpIntent},
+        },
+    };
+    let intent = |n, browser| OtpIntent {
+        context: OtpIntakeContext {
+            work: id(n),
+            identity: IdentityDigest::new([1; 32]),
+            browser: BindingDigest::new([browser; 32]),
+            purpose: AuthPurpose::SignIn,
+            predecessor: None,
+            created_at: now(),
+            expires_at: now() + Duration::MINUTE,
+        },
+        recipient_envelope: SecretBytes::new(vec![n; 64]),
+    };
+    let cap = std::num::NonZeroU32::new(2).unwrap();
+    let repo = h.repository();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert_eq!(
+        repo.admit(&mut tx, intent(61, 1), cap).await.unwrap(),
+        Admission::Stored
+    );
+    h.uow().rollback(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert_eq!(
+        repo.admit(&mut tx, intent(61, 1), cap).await.unwrap(),
+        Admission::Stored
+    );
+    h.uow().commit(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert_eq!(
+        repo.admit(&mut tx, intent(62, 1), cap).await.unwrap(),
+        Admission::Coalesced
+    );
+    assert_eq!(
+        repo.admit(&mut tx, intent(63, 2), cap).await.unwrap(),
+        Admission::Stored
+    );
+    assert_eq!(
+        repo.admit(&mut tx, intent(64, 3), cap).await.unwrap(),
+        Admission::Full
+    );
+    h.uow().commit(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    let mut fresh = intent(65, 3);
+    fresh.context.purpose = AuthPurpose::Maintenance([65; 16]);
+    fresh.context.created_at += Duration::MINUTE;
+    fresh.context.expires_at += Duration::MINUTE;
+    assert_eq!(
+        repo.admit(&mut tx, fresh.clone(), cap).await.unwrap(),
+        Admission::Stored
+    );
+    h.uow().commit(tx).await.unwrap();
+    // Discovery is not ownership. Before the send permit/issuance transaction
+    // commits, its rollback must restore exactly the same encrypted work.
+    let at = fresh.context.created_at;
+    let mut read = h.uow().begin(TransactionMode::ReadOnly).await.unwrap();
+    assert_eq!(
+        repo.next_intent(&mut read, at).await.unwrap(),
+        Some(fresh.clone())
+    );
+    h.uow().commit(read).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert!(
+        !repo
+            .take_live_intent(&mut tx, id(65), fresh.context.expires_at)
+            .await
+            .unwrap()
+    );
+    assert!(repo.take_live_intent(&mut tx, id(65), at).await.unwrap());
+    h.uow().rollback(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert!(repo.take_live_intent(&mut tx, id(65), at).await.unwrap());
+    h.uow().commit(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert!(!repo.take_live_intent(&mut tx, id(65), at).await.unwrap());
+    assert_eq!(repo.next_intent(&mut tx, at).await.unwrap(), None);
+    h.uow().commit(tx).await.unwrap();
+}
 fn input(n: u8, failures: u32) -> OtpInput {
     OtpInput {
         id: id(n),
@@ -62,6 +151,71 @@ fn check(n: u8, failures: u32) -> OtpCheck {
         expected_failed_attempts: failures,
         now: now(),
     }
+}
+
+/// A final provider result must become unlinkable without deleting its security challenge.
+/// # Panics
+/// Panics if cleanup is early, late, destructive, or non-idempotent.
+pub async fn terminal_attempt_retention_contract<H: OtpChallengeRepositoryContractHarness>(h: &H) {
+    use admin::ports::otp_challenge_repository::ProviderSlot;
+    let r = h.repository();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    let mut value = input(76, 0);
+    let admin = AdminId::from_str("019a53a0-0000-7000-8000-000000000076").unwrap();
+    value.binding.target = admin;
+    h.admins()
+        .invite(
+            &mut tx,
+            AdminState::new(admin, Eligibility::Active, SecurityEpoch::new(4)),
+            IdentityDigest::new([76; 32]),
+        )
+        .await
+        .unwrap();
+    let state = OtpState::try_from(value).unwrap();
+    r.issue(&mut tx, state.clone(), None).await.unwrap();
+    let ended = now() + Duration::SECOND;
+    r.begin_attempt(&mut tx, id(76), ProviderSlot::Primary, now())
+        .await
+        .unwrap();
+    r.finish_attempt(
+        &mut tx,
+        id(76),
+        ProviderSlot::Primary,
+        SubmissionCategory::Accepted,
+        ended,
+    )
+    .await
+    .unwrap();
+    h.uow().commit(tx).await.unwrap();
+
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    let deadline = ended + Duration::hours(24);
+    let batch = std::num::NonZeroU32::MIN;
+    r.clean_delivery(&mut tx, deadline - Duration::MICROSECOND, batch)
+        .await
+        .unwrap();
+    assert_eq!(
+        r.submission(&mut tx, id(76)).await.unwrap(),
+        Some(SubmissionCategory::Accepted)
+    );
+    r.clean_delivery(&mut tx, deadline, batch).await.unwrap();
+    assert_eq!(
+        r.submission(&mut tx, id(76)).await.unwrap(),
+        None,
+        "aggregate submission on the challenge still reveals a provider outcome"
+    );
+    assert_eq!(r.lock(&mut tx, id(76)).await.unwrap(), Some(state));
+    h.uow().rollback(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert_eq!(
+        r.submission(&mut tx, id(76)).await.unwrap(),
+        Some(SubmissionCategory::Accepted)
+    );
+    for _ in 0..2 {
+        r.clean_delivery(&mut tx, deadline, batch).await.unwrap();
+        assert_eq!(r.submission(&mut tx, id(76)).await.unwrap(), None);
+    }
+    h.uow().commit(tx).await.unwrap();
 }
 
 /// FR-004, AC-ADM-043: recovery invalidates persisted challenges, not just epochs.
@@ -281,11 +435,115 @@ pub async fn otp_challenge_repository_contract<H: OtpChallengeRepositoryContract
         .await
         .unwrap();
     h.uow().commit(tx).await.unwrap();
+    maintenance_challenges(h).await;
+    verify_browser_continuation(h).await;
     verify_attempts(h).await;
     verify_resend(h).await;
     verify_consumption_race(h).await;
     verify_handles(h).await;
     target_wide_otp_revocation_contract(h).await;
+}
+
+async fn maintenance_challenges<H: OtpChallengeRepositoryContractHarness>(h: &H) {
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    let repo = h.repository();
+    for n in [96, 97] {
+        let mut record = input(n, 0);
+        record.binding.purpose = AuthPurpose::Maintenance([n; 16]);
+        let binding = record.binding.clone();
+        repo.issue(&mut tx, OtpState::try_from(record).unwrap(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.lock(&mut tx, id(n)).await.unwrap().unwrap().binding(),
+            &binding
+        );
+        let mut wrong = check(n, 0);
+        wrong.binding.purpose = AuthPurpose::Maintenance([255; 16]);
+        assert!(
+            repo.consume_once(&mut tx, wrong, OtpDigest::new([n; 32]))
+                .await
+                .is_err()
+        );
+    }
+    h.uow().commit(tx).await.unwrap();
+}
+
+async fn verify_browser_continuation<H: OtpChallengeRepositoryContractHarness>(h: &H) {
+    let repository = h.repository();
+    let binding = input(11, 0).binding;
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert_eq!(
+        repository
+            .find_pending_by_binding(&mut tx, binding.clone())
+            .await
+            .unwrap(),
+        Some(id(11))
+    );
+    for field in 0..4 {
+        let mut wrong = binding.clone();
+        match field {
+            0 => wrong.target = AdminId::from_str("019a53a0-0000-7000-8000-000000000099").unwrap(),
+            1 => wrong.browser = BindingDigest::new([99; 32]),
+            2 => wrong.epoch = SecurityEpoch::new(99),
+            _ => {
+                wrong.purpose = AuthPurpose::Enrollment(
+                    admin::domain::admin_state::EnrollmentPurpose::Recovery,
+                );
+            }
+        }
+        assert_eq!(
+            repository
+                .find_pending_by_binding(&mut tx, wrong)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    repository
+        .issue(
+            &mut tx,
+            OtpState::try_from(input(12, 0)).unwrap(),
+            Some(id(11)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repository
+            .find_pending_by_binding(&mut tx, binding.clone())
+            .await
+            .unwrap(),
+        Some(id(12))
+    );
+    repository.revoke_all(&mut tx, target()).await.unwrap();
+    assert_eq!(
+        repository
+            .find_pending_by_binding(&mut tx, binding.clone())
+            .await
+            .unwrap(),
+        None
+    );
+    h.uow().rollback(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    repository
+        .consume_once(&mut tx, check(11, 0), OtpDigest::new([11; 32]))
+        .await
+        .unwrap();
+    assert_eq!(
+        repository
+            .find_pending_by_binding(&mut tx, binding)
+            .await
+            .unwrap(),
+        None
+    );
+    h.uow().rollback(tx).await.unwrap();
+    let mut foreign = h.begin_foreign().await.unwrap();
+    assert!(
+        repository
+            .find_pending_by_binding(&mut foreign, input(11, 0).binding)
+            .await
+            .is_err()
+    );
 }
 
 async fn verify_attempts<H: OtpChallengeRepositoryContractHarness>(h: &H) {

@@ -16,6 +16,7 @@ use kernel::ports::unit_of_work::{TransactionMode, TxHandle};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::auth_purpose::{parse_purpose, purpose_text};
 use crate::error::{map_sql, unavailable};
 use crate::unit_of_work::PostgresUnitOfWork;
 
@@ -28,6 +29,28 @@ impl PostgresSessionStore {
     #[must_use]
     pub const fn new(uow: PostgresUnitOfWork) -> Self {
         Self { uow }
+    }
+
+    async fn lock_grant(
+        &self,
+        tx: &mut TxHandle,
+        binding: &AuthBinding,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError> {
+        use admin::ports::admin_repository::AdminRepository;
+        if let AuthPurpose::Maintenance(id) = binding.purpose {
+            crate::admin_repository::PostgresAdminRepository::new(self.uow.clone())
+                .live_restore_grant(tx, id, binding.target, now)
+                .await
+                .map_err(|e| {
+                    if e.code() == ErrorCode::StaleRevision {
+                        denied()
+                    } else {
+                        e
+                    }
+                })?;
+        }
+        Ok(())
     }
 
     async fn pending_row(
@@ -230,14 +253,16 @@ impl SessionStore for PostgresSessionStore {
         tx: &mut TxHandle,
         pending: PendingRecord,
     ) -> Result<(), DomainError> {
-        let connection = self.uow.writable_connection(tx)?;
         let state = pending.state();
         let binding = state.binding();
+        self.lock_grant(tx, binding, state.created_at()).await?;
+        let connection = self.uow.writable_connection(tx)?;
         let admin = current_admin(&mut *connection, binding.target).await?;
         state.check(binding, &admin, state.created_at())?;
         let verification = pending.verification_envelope().map(SecretBytes::expose);
         let provisioning = pending.provisioning_envelope().map(SecretBytes::expose);
-        let (purpose, phase) = purpose_phase(binding);
+        let purpose = purpose_text(binding.purpose);
+        let phase = phase_text(binding.stage);
         let inserted = sqlx::query!(
             "INSERT INTO admin_session_states (
                  id, reference_digest, admin_id, browser_digest, session_id, purpose, phase,
@@ -280,7 +305,14 @@ impl SessionStore for PostgresSessionStore {
         tx: &mut TxHandle,
         check: PendingCheck,
     ) -> Result<PendingView, DomainError> {
-        let row = self.pending_row(tx, &check.reference, false).await?;
+        self.lock_grant(tx, &check.binding, check.now).await?;
+        let row = self
+            .pending_row(
+                tx,
+                &check.reference,
+                matches!(check.binding.purpose, AuthPurpose::Maintenance(_)),
+            )
+            .await?;
         let (state, admin) = row.state_and_admin()?;
         state.check(&check.binding, &admin, check.now)?;
         Ok(PendingView {
@@ -290,11 +322,42 @@ impl SessionStore for PostgresSessionStore {
         })
     }
 
+    async fn primary_binding(
+        &self,
+        tx: &mut TxHandle,
+        reference: BindingDigest,
+        browser: BindingDigest,
+        purpose: AuthPurpose,
+        now: OffsetDateTime,
+    ) -> Result<AuthBinding, DomainError> {
+        let row = self.pending_row(tx, &reference, false).await?;
+        let (state, admin) = row.state_and_admin()?;
+        let binding = state.binding();
+        if binding.browser != browser
+            || binding.stage != AuthStage::PrimaryVerified
+            || binding.purpose != purpose
+        {
+            return Err(denied());
+        }
+        if matches!(purpose, AuthPurpose::Maintenance(_)) {
+            self.lock_grant(tx, binding, now).await?;
+            let (current, admin) = self
+                .pending_row(tx, &reference, true)
+                .await?
+                .state_and_admin()?;
+            current.check(binding, &admin, now)?;
+            return Ok(binding.clone());
+        }
+        state.check(binding, &admin, now)?;
+        Ok(binding.clone())
+    }
+
     async fn verification_state(
         &self,
         tx: &mut TxHandle,
         check: PendingCheck,
     ) -> Result<SecretBytes, DomainError> {
+        self.lock_grant(tx, &check.binding, check.now).await?;
         let lock = tx.mode() == TransactionMode::ReadWrite;
         let row = self.pending_row(tx, &check.reference, lock).await?;
         let (state, admin) = row.state_and_admin()?;
@@ -342,6 +405,7 @@ impl SessionStore for PostgresSessionStore {
         check: PendingCheck,
     ) -> Result<SecretBytes, DomainError> {
         self.uow.writable_connection(tx)?;
+        self.lock_grant(tx, &check.binding, check.now).await?;
         let row = self.pending_row(tx, &check.reference, true).await?;
         let connection = self.uow.writable_connection(tx)?;
         let (state, admin) = row.state_and_admin()?;
@@ -376,6 +440,7 @@ async fn transition_pending(
     transition: &str,
 ) -> Result<(), DomainError> {
     store.uow.writable_connection(tx)?;
+    store.lock_grant(tx, &check.binding, check.now).await?;
     let row = store.pending_row(tx, &check.reference, true).await?;
     let connection = store.uow.writable_connection(tx)?;
     let (state, admin) = row.state_and_admin()?;
@@ -523,12 +588,7 @@ impl PendingRow {
         if self.consumed_at.is_some() || self.superseded_at.is_some() || self.revoked_at.is_some() {
             return Err(denied());
         }
-        let purpose = match self.purpose.as_str() {
-            "sign_in" => AuthPurpose::SignIn,
-            "addition" => AuthPurpose::Enrollment(EnrollmentPurpose::Addition),
-            "recovery" => AuthPurpose::Enrollment(EnrollmentPurpose::Recovery),
-            _ => return Err(DomainError::validation(ErrorCode::InvalidValue)),
-        };
+        let purpose = parse_purpose(&self.purpose)?;
         let auth_stage = match self.phase.as_str() {
             "primary_verified" => AuthStage::PrimaryVerified,
             "passkey" => AuthStage::Passkey,
@@ -666,18 +726,12 @@ fn enrollment_purpose(value: Option<&str>) -> Result<EnrollmentPurpose, DomainEr
     }
 }
 
-fn purpose_phase(binding: &AuthBinding) -> (&'static str, &'static str) {
-    let purpose = match binding.purpose {
-        AuthPurpose::SignIn => "sign_in",
-        AuthPurpose::Enrollment(EnrollmentPurpose::Addition) => "addition",
-        AuthPurpose::Enrollment(EnrollmentPurpose::Recovery) => "recovery",
-    };
-    let phase = match binding.stage {
+fn phase_text(stage: AuthStage) -> &'static str {
+    match stage {
         AuthStage::PrimaryVerified => "primary_verified",
         AuthStage::Passkey => "passkey",
         AuthStage::Totp => "totp",
-    };
-    (purpose, phase)
+    }
 }
 
 fn factor_name(value: Factor) -> &'static str {

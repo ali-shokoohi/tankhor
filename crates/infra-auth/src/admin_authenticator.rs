@@ -98,6 +98,13 @@ impl RealAdminAuthenticator {
 
 #[async_trait::async_trait]
 impl AdminAuthenticator for RealAdminAuthenticator {
+    async fn network_origin_digest(
+        &self,
+        peer: std::net::IpAddr,
+    ) -> Result<BindingDigest, DomainError> {
+        Ok(self.capabilities.network_origin_digest(peer))
+    }
+
     async fn identity_digest(
         &self,
         canonical_phone: SecretBytes,
@@ -227,6 +234,30 @@ fn check_ceremony(
 
 fn protection_aad(context: &ProtectionContext) -> Vec<u8> {
     match context {
+        ProtectionContext::OtpRecipient(ctx) => {
+            let mut aad = b"tankhor.otp-recipient.v1".to_vec();
+            push_uuid(&mut aad, ctx.work);
+            aad.extend_from_slice(ctx.identity.as_bytes());
+            aad.extend_from_slice(ctx.browser.as_bytes());
+            aad.push(match ctx.purpose {
+                AuthPurpose::SignIn => 0,
+                AuthPurpose::Enrollment(EnrollmentPurpose::Addition) => 1,
+                AuthPurpose::Enrollment(EnrollmentPurpose::Recovery) => 2,
+                AuthPurpose::Maintenance(_) => 3,
+            });
+            if let AuthPurpose::Maintenance(approval) = ctx.purpose {
+                aad.extend_from_slice(&approval);
+            }
+            if let Some(previous) = ctx.predecessor {
+                aad.push(1);
+                push_uuid(&mut aad, previous);
+            } else {
+                aad.push(0);
+            }
+            aad.extend_from_slice(&ctx.created_at.unix_timestamp_nanos().to_be_bytes());
+            aad.extend_from_slice(&ctx.expires_at.unix_timestamp_nanos().to_be_bytes());
+            aad
+        }
         ProtectionContext::Identity(admin) => {
             let mut aad = b"tankhor.identity.v1".to_vec();
             push_uuid(&mut aad, *admin);
@@ -255,6 +286,10 @@ fn ceremony_aad(context: &CeremonyContext) -> Vec<u8> {
         AuthPurpose::SignIn => aad.push(0),
         AuthPurpose::Enrollment(EnrollmentPurpose::Addition) => aad.extend_from_slice(&[1, 0]),
         AuthPurpose::Enrollment(EnrollmentPurpose::Recovery) => aad.extend_from_slice(&[1, 1]),
+        AuthPurpose::Maintenance(approval) => {
+            aad.push(2);
+            aad.extend_from_slice(&approval);
+        }
     }
     aad.push(match context.binding.stage {
         AuthStage::PrimaryVerified => 0,

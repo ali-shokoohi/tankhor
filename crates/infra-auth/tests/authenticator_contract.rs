@@ -115,3 +115,15 @@ async fn admin_authenticator_contract_real_crypto() {
     let harness = RealHarness::new().await;
     admin_authenticator_contract(&harness).await;
 }
+
+#[tokio::test]
+async fn queued_recipient_real_passes_contract() {
+    testkit::contracts::admin_authenticator::intake_recipient_contract(&RealHarness::new().await)
+        .await;
+}
+
+#[tokio::test]
+async fn network_origin_real_passes_contract() {
+    let harness = RealHarness::new().await;
+    testkit::contracts::admin_authenticator::network_origin_contract(&harness).await;
+}

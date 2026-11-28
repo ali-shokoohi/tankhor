@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod factor_fixture;
 pub mod screens;
 
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub const ORIGIN: &str = "https://tankhor.test";
 pub const CSRF: &str = "browser-bound-test-csrf";
 
 pub struct Fixture {
+    pub sms: Arc<FakeSmsSender>,
     pub services: ConsoleServices,
     pub store: FakeStore,
     pub authenticator: Arc<FakeAdminAuthenticator>,
@@ -46,6 +48,7 @@ impl Fixture {
             session_idle_ttl_seconds: Some(60),
             session_absolute_ttl_seconds: Some(300),
             otp_max_attempts: Some(3),
+            otp_intake_capacity: Some(16),
             subject_rate_limit: Some(RateLimitInput {
                 max_attempts: Some(30),
                 window_seconds: Some(300),
@@ -76,12 +79,13 @@ impl Fixture {
             ),
             authenticator: authenticator.clone(),
             primary_sms: sms.clone(),
-            secondary_sms: sms,
+            secondary_sms: sms.clone(),
             clock: clock.clone(),
             ids: Arc::new(SequenceIdGenerator::new(1)),
             policy: Arc::new(policy),
         };
         Self {
+            sms,
             services,
             store,
             authenticator,

@@ -26,7 +26,7 @@ async fn audit_otp_request_matches_committed_action(
     let admin = active_admin();
     access.seed_admin(&admin).await;
     access.install_audit_rejection().await;
-    let result = RequestAdminOtp {
+    let service = RequestAdminOtp {
         uow: &access.uow,
         admins: &access.admins,
         rates: &access.rates,
@@ -38,22 +38,25 @@ async fn audit_otp_request_matches_committed_action(
         primary: &sms.primary,
         secondary: &sms.secondary,
         policy: &access.policy,
-    }
-    .execute(RequestOtp {
-        phone: secret("09120000001"),
-        browser: BindingDigest::new([7; 32]),
-        origin: BindingDigest::new([8; 32]),
-        purpose: AuthPurpose::SignIn,
-        predecessor: None,
-    })
-    .await;
-    assert!(result.is_err());
+    };
+    service
+        .execute(RequestOtp {
+            phone: secret("09120000001"),
+            browser: BindingDigest::new([7; 32]),
+            origin: BindingDigest::new([8; 32]),
+            purpose: AuthPurpose::SignIn,
+            predecessor: None,
+        })
+        .await
+        .unwrap();
+    assert!(service.process_one().await.is_err());
     assert_eq!(access.otp_count().await, 0);
     assert_eq!(access.audit_count().await, 0);
     assert!(sms.server.received_requests().await.unwrap().is_empty());
 
     access.remove_audit_rejection().await;
-    access.request_otp(&sms, &admin).await;
+    assert!(service.process_one().await.unwrap());
+    assert_eq!(sms.server.received_requests().await.unwrap().len(), 1);
     assert_eq!(access.otp_count().await, 1);
     let entries = access.audit_entries(AuditAction::OtpRequested).await;
     assert_eq!(entries.len(), 1);

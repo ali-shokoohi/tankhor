@@ -1,10 +1,11 @@
 //! Digest-only OTP challenges with conditional, transaction-scoped transitions.
 
-use admin::domain::admin_state::{EnrollmentPurpose, SecurityEpoch};
-use admin::domain::auth_state::{AuthPurpose, BindingDigest};
+use crate::auth_purpose::{parse_purpose, purpose_text};
+use admin::domain::admin_state::SecurityEpoch;
+use admin::domain::auth_state::BindingDigest;
 use admin::domain::otp_state::{OtpBinding, OtpDigest, OtpInput, OtpState};
 use admin::ports::otp_challenge_repository::{
-    OtpChallengeRepository, OtpCheck, SubmissionCategory,
+    OtpChallengeRepository, OtpCheck, ProviderSlot, SubmissionCategory,
 };
 use kernel::error::{DomainError, ErrorCode};
 use kernel::ids::{AdminId, ChallengeId};
@@ -29,6 +30,154 @@ impl PostgresOtpChallengeRepository {
 
 #[async_trait::async_trait]
 impl OtpChallengeRepository for PostgresOtpChallengeRepository {
+    async fn begin_attempt(
+        &self,
+        tx: &mut TxHandle,
+        id: ChallengeId,
+        slot: ProviderSlot,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError> {
+        let provider = provider_name(slot);
+        let count = sqlx::query!("INSERT INTO admin_otp_provider_attempts(challenge_id,provider,started_at,expires_at)
+            SELECT c.id,$2,$3,c.expires_at FROM admin_otp_challenges c WHERE c.id=$1 AND c.issued_at <= $3 AND c.expires_at > $3
+            AND c.consumed_at IS NULL AND c.revoked_at IS NULL AND c.superseded_at IS NULL
+            AND ($2='primary' OR EXISTS(SELECT 1 FROM admin_otp_provider_attempts a WHERE a.challenge_id=c.id AND a.provider='primary' AND a.outcome IN ('unknown','unavailable'))) FOR UPDATE OF c
+            ON CONFLICT DO NOTHING", id.as_uuid(), provider, now).execute(self.uow.writable_connection(tx)?).await.map_err(|e|map_sql(&e))?.rows_affected();
+        exactly_one(count)
+    }
+    async fn finish_attempt(
+        &self,
+        tx: &mut TxHandle,
+        id: ChallengeId,
+        slot: ProviderSlot,
+        result: SubmissionCategory,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError> {
+        let updated = sqlx::query!("UPDATE admin_otp_provider_attempts SET finalized_at=$3, outcome=$4 WHERE challenge_id=$1 AND provider=$2 AND finalized_at IS NULL AND started_at <= $3",id.as_uuid(),provider_name(slot),now,submission_text(result)).execute(self.uow.writable_connection(tx)?).await.map_err(|e|map_sql(&e))?;
+        exactly_one(updated.rows_affected())?;
+        self.record_submission(tx, id, result).await
+    }
+    async fn clean_delivery(
+        &self,
+        tx: &mut TxHandle,
+        now: OffsetDateTime,
+        batch: std::num::NonZeroU32,
+    ) -> Result<u32, DomainError> {
+        let count = sqlx::query_scalar!("WITH due AS (SELECT challenge_id,provider FROM admin_otp_provider_attempts WHERE expires_at <= $1::timestamptz - interval '72 hours' OR finalized_at <= $1::timestamptz - interval '24 hours' ORDER BY expires_at,challenge_id,provider LIMIT $2 FOR UPDATE SKIP LOCKED),
+            removed AS (DELETE FROM admin_otp_provider_attempts a USING due WHERE a.challenge_id=due.challenge_id AND a.provider=due.provider RETURNING a.challenge_id),
+            cleared AS (UPDATE admin_otp_challenges SET submission_category=NULL WHERE id IN (SELECT challenge_id FROM removed)) SELECT count(*) AS \"count!\" FROM removed",now,i64::from(batch.get())).fetch_one(self.uow.writable_connection(tx)?).await.map_err(|e|map_sql(&e))?;
+        u32::try_from(count).map_err(|_| stale())
+    }
+    async fn next_intent(
+        &self,
+        tx: &mut TxHandle,
+        now: OffsetDateTime,
+    ) -> Result<Option<admin::ports::otp_challenge_repository::OtpIntent>, DomainError> {
+        use admin::{
+            domain::secrets::SecretBytes,
+            ports::{
+                admin_authenticator::OtpIntakeContext, admin_repository::IdentityDigest,
+                otp_challenge_repository::OtpIntent,
+            },
+        };
+        let row = sqlx::query!("SELECT id, identity_digest, browser_digest, purpose, predecessor, created_at, expires_at, recipient_envelope FROM admin_otp_delivery_work WHERE created_at <= $1 AND expires_at > $1 ORDER BY created_at, id LIMIT 1",now).fetch_optional(self.uow.readable_connection(tx)?).await.map_err(|e|map_sql(&e))?;
+        row.map(|r| {
+            Ok(OtpIntent {
+                context: OtpIntakeContext {
+                    work: ChallengeId::try_new(r.id).map_err(|_| stale())?,
+                    identity: IdentityDigest::new(
+                        r.identity_digest.try_into().map_err(|_| stale())?,
+                    ),
+                    browser: BindingDigest::new(r.browser_digest.try_into().map_err(|_| stale())?),
+                    purpose: parse_purpose(&r.purpose)?,
+                    predecessor: r
+                        .predecessor
+                        .map(ChallengeId::try_new)
+                        .transpose()
+                        .map_err(|_| stale())?,
+                    created_at: r.created_at,
+                    expires_at: r.expires_at,
+                },
+                recipient_envelope: SecretBytes::new(r.recipient_envelope),
+            })
+        })
+        .transpose()
+    }
+    async fn take_live_intent(
+        &self,
+        tx: &mut TxHandle,
+        work: ChallengeId,
+        now: OffsetDateTime,
+    ) -> Result<bool, DomainError> {
+        let deleted = sqlx::query!("DELETE FROM admin_otp_delivery_work WHERE id=$1 AND created_at <= $2 AND expires_at > $2",work.as_uuid(),now).execute(self.uow.writable_connection(tx)?).await.map_err(|e|map_sql(&e))?;
+        Ok(deleted.rows_affected() == 1)
+    }
+    async fn admit(
+        &self,
+        tx: &mut TxHandle,
+        intent: admin::ports::otp_challenge_repository::OtpIntent,
+        capacity: std::num::NonZeroU32,
+    ) -> Result<admin::ports::otp_challenge_repository::Admission, DomainError> {
+        use admin::ports::otp_challenge_repository::Admission;
+        let conn = self.uow.writable_connection(tx)?;
+        let c = &intent.context;
+        if c.expires_at <= c.created_at || intent.recipient_envelope.expose().is_empty() {
+            return Err(DomainError::validation(ErrorCode::InvalidValue));
+        }
+        // Serialize admissions across all subjects. Separate statements give the
+        // capacity check a fresh READ COMMITTED snapshot after obtaining the lock.
+        sqlx::query!("LOCK TABLE admin_otp_delivery_work IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| map_sql(&e))?;
+        sqlx::query!(
+            "DELETE FROM admin_otp_delivery_work WHERE expires_at <= $1",
+            c.created_at
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql(&e))?;
+        let predecessor = c.predecessor.map(ChallengeId::as_uuid);
+        let equivalent = sqlx::query_scalar!("SELECT id FROM admin_otp_delivery_work WHERE identity_digest=$1 AND browser_digest=$2 AND purpose=$3 AND predecessor IS NOT DISTINCT FROM $4::uuid",c.identity.as_bytes().as_slice(),c.browser.as_bytes().as_slice(),purpose_text(c.purpose),predecessor).fetch_optional(&mut *conn).await.map_err(|e| map_sql(&e))?;
+        if equivalent.is_some() {
+            return Ok(Admission::Coalesced);
+        }
+        let count =
+            sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM admin_otp_delivery_work"#)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|e| map_sql(&e))?;
+        if count >= i64::from(capacity.get()) {
+            return Ok(Admission::Full);
+        }
+        sqlx::query!("INSERT INTO admin_otp_delivery_work (id,identity_digest,browser_digest,purpose,predecessor,created_at,expires_at,recipient_envelope) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", c.work.as_uuid(), c.identity.as_bytes().as_slice(),c.browser.as_bytes().as_slice(),purpose_text(c.purpose),predecessor,c.created_at,c.expires_at,intent.recipient_envelope.expose()).execute(conn).await.map_err(|e|map_sql(&e))?;
+        Ok(Admission::Stored)
+    }
+    async fn find_pending_by_binding(
+        &self,
+        tx: &mut TxHandle,
+        binding: OtpBinding,
+    ) -> Result<Option<ChallengeId>, DomainError> {
+        let rows = sqlx::query_scalar!(
+            "SELECT id FROM admin_otp_challenges
+             WHERE admin_id = $1 AND browser_digest = $2 AND purpose = $3
+               AND security_epoch = $4::text::numeric AND consumed_at IS NULL
+               AND superseded_at IS NULL AND revoked_at IS NULL LIMIT 2",
+            binding.target.as_uuid(),
+            binding.browser.as_bytes().as_slice(),
+            purpose_text(binding.purpose),
+            binding.epoch.value().to_string(),
+        )
+        .fetch_all(self.uow.readable_connection(tx)?)
+        .await
+        .map_err(|error| map_sql(&error))?;
+        match rows.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some(ChallengeId::try_new(*id).map_err(|_| stale())?)),
+            _ => Err(stale()),
+        }
+    }
+
     async fn revoke_all(&self, tx: &mut TxHandle, target: AdminId) -> Result<(), DomainError> {
         let connection = self.uow.writable_connection(tx)?;
         sqlx::query!(
@@ -245,8 +394,16 @@ impl OtpChallengeRepository for PostgresOtpChallengeRepository {
         .fetch_optional(connection)
         .await
         .map_err(|error| map_sql(&error))?
+        .flatten()
         .map(|value| parse_submission(&value))
         .transpose()
+    }
+}
+
+fn provider_name(slot: ProviderSlot) -> &'static str {
+    match slot {
+        ProviderSlot::Primary => "primary",
+        ProviderSlot::Fallback => "fallback",
     }
 }
 
@@ -322,23 +479,6 @@ async fn load_locked(
 
 fn exactly_one(count: u64) -> Result<(), DomainError> {
     if count == 1 { Ok(()) } else { Err(stale()) }
-}
-
-const fn purpose_text(purpose: AuthPurpose) -> &'static str {
-    match purpose {
-        AuthPurpose::SignIn => "sign_in",
-        AuthPurpose::Enrollment(EnrollmentPurpose::Addition) => "addition",
-        AuthPurpose::Enrollment(EnrollmentPurpose::Recovery) => "recovery",
-    }
-}
-
-fn parse_purpose(value: &str) -> Result<AuthPurpose, DomainError> {
-    match value {
-        "sign_in" => Ok(AuthPurpose::SignIn),
-        "addition" => Ok(AuthPurpose::Enrollment(EnrollmentPurpose::Addition)),
-        "recovery" => Ok(AuthPurpose::Enrollment(EnrollmentPurpose::Recovery)),
-        _ => Err(stale()),
-    }
 }
 
 const fn submission_text(category: SubmissionCategory) -> &'static str {

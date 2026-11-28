@@ -15,6 +15,7 @@
         {"name": "Clippy", "run": "cargo clippy --all-targets --all-features -- -D warnings"},
         {"name": "Dependency policy", "run": "cargo deny check"},
         {"name": "Architecture", "run": "python3 scripts/check-architecture.py"},
+        {"name": "Domain mutation reviews", "run": "cargo install cargo-mutants --version 27.1.0 --locked\npython3 scripts/check-quality-gates.py mutation"},
         {"name": "Completed-work traceability", "run": "python3 scripts/check-test-traceability.py --mode partial"},
         {"name": "Repository checks", "run": "python3 -m unittest discover -s scripts/tests"},
         {"name": "Fast tests", "run": "cargo nextest run --profile ci --features app/dev-fakes,testkit/fakes,admin/mocks,kernel/mocks"},

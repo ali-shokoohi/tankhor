@@ -98,6 +98,10 @@ macro_rules! define_uuid_v7_id {
 }
 
 define_uuid_v7_id!(
+    /// Independently provisioned recovery coordinator, never an administrator.
+    CoordinatorId
+);
+define_uuid_v7_id!(
     /// Provisioned administrator identity.
     AdminId
 );

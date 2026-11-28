@@ -28,7 +28,7 @@ use kernel::{
     ports::{
         clock::Clock,
         id_generator::IdGenerator,
-        unit_of_work::{TransactionMode, UnitOfWork},
+        unit_of_work::{TransactionMode, TxHandle, UnitOfWork},
     },
 };
 
@@ -58,45 +58,55 @@ impl BeginPasskeyEnrollment<'_> {
     /// Refuses missing/stale identity authorization or invalid/replayed primary proof.
     pub async fn execute(
         &self,
+        input: BeginPasskeyEnrollmentInput,
+    ) -> Result<PasskeyEnrollmentOptions, DomainError> {
+        self.begin(input, Flow::Ordinary).await
+    }
+
+    /// # Errors
+    /// Requires a maintenance primary proof and its still-live restore approval.
+    pub async fn begin_maintenance(
+        &self,
+        input: BeginPasskeyEnrollmentInput,
+    ) -> Result<PasskeyEnrollmentOptions, DomainError> {
+        self.begin(input, Flow::Maintenance).await
+    }
+
+    async fn begin(
+        &self,
         mut input: BeginPasskeyEnrollmentInput,
+        flow: Flow,
     ) -> Result<PasskeyEnrollmentOptions, DomainError> {
         input.proof.now = self.clock.now().await?;
-        let (admin, primary) = self.snapshot(&input.proof).await?;
+        let (admin, primary, authorized_until) = flow
+            .primary_snapshot(self.uow, self.admins, self.sessions, &input.proof)
+            .await?;
         let credential = self.ids.next_credential_id().await?;
         let created_at = self.clock.now().await?;
         let mut binding = primary.state.binding().clone();
         binding.stage = AuthStage::Passkey;
         binding.credential_revision = Some(1);
-        let authorization = admin.enrollment().ok_or_else(denied)?;
         let expires_at = created_at
             .checked_add(
                 time::Duration::try_from(self.policy.ceremony_ttl()).map_err(|_| denied())?,
             )
             .ok_or_else(denied)?
             .min(primary.state.expires_at())
-            .min(authorization.expires_at());
+            .min(authorized_until);
+        let created_at = super::passkey::ceremony_instant(created_at)?;
+        let expires_at = super::passkey::ceremony_instant(expires_at)?;
         let state = AuthState::try_from(AuthInput {
             id: self.ids.next_challenge_id().await?,
             binding: binding.clone(),
-            primary_verified_at: Some(primary.state.primary_verified_at()),
+            primary_verified_at: Some(super::passkey::ceremony_instant(
+                primary.state.primary_verified_at(),
+            )?),
             created_at,
             expires_at,
         })?;
         let challenge = self
             .authenticator
-            .begin_passkey(PasskeyStart {
-                context: CeremonyContext {
-                    challenge: state.id(),
-                    binding: binding.clone(),
-                    credential: Some(credential),
-                    primary_verified_at: state.primary_verified_at(),
-                    created_at,
-                    expires_at,
-                },
-                rp_id: self.policy.rp_id().into(),
-                origin: self.policy.origin().into(),
-                credentials: Vec::new(),
-            })
+            .begin_passkey(registration_request(&state, credential, self.policy))
             .await?;
         let token = self
             .authenticator
@@ -110,12 +120,15 @@ impl BeginPasskeyEnrollment<'_> {
         let audit_id = self.ids.next_audit_id().await?;
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let result = async {
-            let current = self.admins.lock(&mut tx, vec![admin.id()]).await?;
-            if current.as_slice() != [admin.clone()] {
-                return Err(denied());
-            }
-            input.proof.now = self.clock.now().await?;
-            authorize(&admin, &input.proof)?;
+            input.proof.now = locked_now(self.admins, self.clock, &mut tx, &admin).await?;
+            flow.authorize(
+                self.admins,
+                &mut tx,
+                &admin,
+                &input.proof,
+                AuthStage::PrimaryVerified,
+            )
+            .await?;
             if self
                 .sessions
                 .read_pending(&mut tx, input.proof.clone())
@@ -158,53 +171,101 @@ impl BeginPasskeyEnrollment<'_> {
             public_options: challenge.public_options,
         })
     }
+}
 
-    async fn snapshot(
-        &self,
+/// Selected by the service entry point, never inferred from caller-supplied bindings.
+#[derive(Clone, Copy)]
+enum Flow {
+    Ordinary,
+    Maintenance,
+}
+
+impl Flow {
+    fn snapshot_mode(self) -> TransactionMode {
+        match self {
+            Self::Ordinary => TransactionMode::ReadOnly,
+            // live_restore_grant takes row locks, even during pre-verification.
+            Self::Maintenance => TransactionMode::ReadWrite,
+        }
+    }
+
+    async fn primary_snapshot(
+        self,
+        uow: &dyn UnitOfWork,
+        admins: &dyn AdminRepository,
+        sessions: &dyn SessionStore,
         proof: &PendingCheck,
-    ) -> Result<(AdminState, PendingView), DomainError> {
-        let mut tx = self.uow.begin(TransactionMode::ReadOnly).await?;
+    ) -> Result<(AdminState, PendingView, time::OffsetDateTime), DomainError> {
+        let mut tx = uow.begin(self.snapshot_mode()).await?;
         let result = async {
-            let admin = self
-                .admins
+            let admin = admins
                 .get(&mut tx, proof.binding.target)
                 .await?
                 .ok_or_else(denied)?;
-            authorize(&admin, proof)?;
-            let primary = self.sessions.read_pending(&mut tx, proof.clone()).await?;
-            Ok((admin, primary))
+            let until = self
+                .authorize(admins, &mut tx, &admin, proof, AuthStage::PrimaryVerified)
+                .await?;
+            let primary = sessions.read_pending(&mut tx, proof.clone()).await?;
+            Ok((admin, primary, until))
         }
         .await;
         match result {
             Ok(value) => {
-                self.uow.commit(tx).await?;
+                uow.commit(tx).await?;
                 Ok(value)
             }
             Err(error) => {
-                self.uow.rollback(tx).await?;
+                uow.rollback(tx).await?;
                 Err(error)
             }
         }
     }
-}
-fn authorize(admin: &AdminState, proof: &PendingCheck) -> Result<(), DomainError> {
-    if proof.binding.stage != AuthStage::PrimaryVerified
-        || proof.binding.credential_revision.is_some()
-    {
-        return Err(denied());
+
+    async fn authorize(
+        self,
+        admins: &dyn AdminRepository,
+        tx: &mut TxHandle,
+        admin: &AdminState,
+        proof: &PendingCheck,
+        stage: AuthStage,
+    ) -> Result<time::OffsetDateTime, DomainError> {
+        let binding = &proof.binding;
+        if binding.stage != stage
+            || binding.credential_revision != (stage != AuthStage::PrimaryVerified).then_some(1)
+            || binding.target != admin.id()
+            || binding.epoch != admin.epoch()
+        {
+            return Err(denied());
+        }
+        match (self, binding.purpose) {
+            (Self::Ordinary, AuthPurpose::Enrollment(purpose)) => {
+                admin.check_enrollment(binding.target, purpose, binding.epoch, proof.now)?;
+                Ok(admin.enrollment().ok_or_else(denied)?.expires_at())
+            }
+            (Self::Maintenance, AuthPurpose::Maintenance(approval)) => {
+                let claim = admins
+                    .live_restore_grant(tx, approval, binding.target, proof.now)
+                    .await?;
+                Ok(claim.expires_at)
+            }
+            _ => Err(denied()),
+        }
     }
-    let AuthPurpose::Enrollment(purpose) = proof.binding.purpose else {
-        return Err(denied());
-    };
-    admin.check_enrollment(
-        proof.binding.target,
-        purpose,
-        proof.binding.epoch,
-        proof.now,
-    )
 }
 fn denied() -> DomainError {
     DomainError::unauthorised(ErrorCode::AuthenticationRequired)
+}
+
+async fn locked_now(
+    admins: &dyn AdminRepository,
+    clock: &dyn Clock,
+    tx: &mut TxHandle,
+    snapshot: &AdminState,
+) -> Result<time::OffsetDateTime, DomainError> {
+    if admins.lock(tx, vec![snapshot.id()]).await?.as_slice() != std::slice::from_ref(snapshot) {
+        return Err(denied());
+    }
+    clock.now().await
 }
 
 #[derive(Debug, Clone)]
@@ -242,12 +303,33 @@ impl BeginTotpEnrollment<'_> {
     /// Decryption failure after commit does not undo the presentation mark.
     pub async fn execute(
         &self,
+        input: BeginTotpEnrollmentInput,
+    ) -> Result<TotpEnrollmentPresentation, DomainError> {
+        self.begin(input, Flow::Ordinary).await
+    }
+
+    /// # Errors
+    /// Requires a maintenance primary proof and its still-live restore approval.
+    pub async fn begin_maintenance(
+        &self,
+        input: BeginTotpEnrollmentInput,
+    ) -> Result<TotpEnrollmentPresentation, DomainError> {
+        self.begin(input, Flow::Maintenance).await
+    }
+
+    async fn begin(
+        &self,
         mut input: BeginTotpEnrollmentInput,
+        flow: Flow,
     ) -> Result<TotpEnrollmentPresentation, DomainError> {
         input.proof.now = self.clock.now().await?;
-        let (admin, primary) = self.snapshot(&input.proof).await?;
+        let (admin, primary, authorized_until) = flow
+            .primary_snapshot(self.uow, self.admins, self.sessions, &input.proof)
+            .await?;
         let credential = self.ids.next_credential_id().await?;
-        let (state, context) = self.ceremony(&admin, &primary, credential).await?;
+        let (state, context) = self
+            .ceremony(authorized_until, &primary, credential)
+            .await?;
         let binding = state.binding().clone();
         let enrollment = self.authenticator.begin_totp(context.clone()).await?;
         let token = self
@@ -267,17 +349,15 @@ impl BeginTotpEnrollment<'_> {
         let audit_id = self.ids.next_audit_id().await?;
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let result = async {
-            if self
-                .admins
-                .lock(&mut tx, vec![admin.id()])
-                .await?
-                .as_slice()
-                != [admin.clone()]
-            {
-                return Err(denied());
-            }
-            input.proof.now = self.clock.now().await?;
-            authorize(&admin, &input.proof)?;
+            input.proof.now = locked_now(self.admins, self.clock, &mut tx, &admin).await?;
+            flow.authorize(
+                self.admins,
+                &mut tx,
+                &admin,
+                &input.proof,
+                AuthStage::PrimaryVerified,
+            )
+            .await?;
             if self
                 .sessions
                 .read_pending(&mut tx, input.proof.clone())
@@ -343,7 +423,7 @@ impl BeginTotpEnrollment<'_> {
 
     async fn ceremony(
         &self,
-        admin: &AdminState,
+        authorized_until: time::OffsetDateTime,
         primary: &PendingView,
         credential: CredentialId,
     ) -> Result<(AuthState, CeremonyContext), DomainError> {
@@ -357,7 +437,7 @@ impl BeginTotpEnrollment<'_> {
             )
             .ok_or_else(denied)?
             .min(primary.state.expires_at())
-            .min(admin.enrollment().ok_or_else(denied)?.expires_at());
+            .min(authorized_until);
         let state = AuthState::try_from(AuthInput {
             id: self.ids.next_challenge_id().await?,
             binding: binding.clone(),
@@ -374,34 +454,6 @@ impl BeginTotpEnrollment<'_> {
             expires_at,
         };
         Ok((state, context))
-    }
-
-    async fn snapshot(
-        &self,
-        proof: &PendingCheck,
-    ) -> Result<(AdminState, PendingView), DomainError> {
-        let mut tx = self.uow.begin(TransactionMode::ReadOnly).await?;
-        let result = async {
-            let admin = self
-                .admins
-                .get(&mut tx, proof.binding.target)
-                .await?
-                .ok_or_else(denied)?;
-            authorize(&admin, proof)?;
-            let primary = self.sessions.read_pending(&mut tx, proof.clone()).await?;
-            Ok((admin, primary))
-        }
-        .await;
-        match result {
-            Ok(value) => {
-                self.uow.commit(tx).await?;
-                Ok(value)
-            }
-            Err(error) => {
-                self.uow.rollback(tx).await?;
-                Err(error)
-            }
-        }
     }
 }
 
@@ -452,10 +504,47 @@ impl FinishPasskeyEnrollment<'_> {
     /// Unknown commit remains an error rather than a returned session capability.
     pub async fn execute(
         &self,
-        mut input: FinishPasskeyEnrollmentInput,
+        input: FinishPasskeyEnrollmentInput,
     ) -> Result<CompletedEnrollment, DomainError> {
+        let finisher = self.finisher();
+        let checked = self.verify(input, Flow::Ordinary).await?;
+        finisher
+            .complete(checked, self.authenticator, self.policy)
+            .await
+    }
+
+    /// # Errors
+    /// Requires a verified registration bound to the exact unspent restore approval.
+    pub async fn finish_maintenance(
+        &self,
+        input: FinishPasskeyEnrollmentInput,
+    ) -> Result<(), DomainError> {
+        let checked = self.verify(input, Flow::Maintenance).await?;
+        self.finisher().complete_maintenance(checked).await
+    }
+
+    fn finisher(&self) -> Finisher<'_> {
+        Finisher {
+            uow: self.uow,
+            admins: self.admins,
+            sessions: self.sessions,
+            credentials: self.credentials,
+            audit: self.audit,
+            clock: self.clock,
+            ids: self.ids,
+        }
+    }
+
+    async fn verify(
+        &self,
+        mut input: FinishPasskeyEnrollmentInput,
+        flow: Flow,
+    ) -> Result<Verified, DomainError> {
         input.proof.now = self.clock.now().await?;
-        let (admin, pending, protected_state) = self.snapshot(&input.proof).await?;
+        let (admin, pending, protected_state) = self
+            .finisher()
+            .snapshot(&input.proof, AuthStage::Passkey, flow)
+            .await?;
         let verified = self
             .authenticator
             .finish_passkey(PasskeyFinish {
@@ -478,34 +567,72 @@ impl FinishPasskeyEnrollment<'_> {
                 credential: verified.credential,
             },
         )?;
-        let token = self
-            .authenticator
-            .issue_token(TokenPurpose::Session)
-            .await?;
-        let digest = self
-            .authenticator
+        Ok(Verified {
+            proof: input.proof,
+            admin,
+            pending,
+            credential,
+            factor: VerifiedFactor::Passkey,
+        })
+    }
+}
+
+struct Finisher<'a> {
+    uow: &'a dyn UnitOfWork,
+    admins: &'a dyn AdminRepository,
+    credentials: &'a dyn AdminCredentialRepository,
+    sessions: &'a dyn SessionStore,
+    audit: &'a dyn AuditRepository,
+    clock: &'a dyn Clock,
+    ids: &'a dyn IdGenerator,
+}
+struct Verified {
+    proof: PendingCheck,
+    admin: AdminState,
+    pending: PendingView,
+    credential: CredentialRecord,
+    factor: VerifiedFactor,
+}
+#[derive(Clone, Copy)]
+enum VerifiedFactor {
+    Passkey,
+    Totp { step: u64 },
+}
+impl VerifiedFactor {
+    fn factor(self) -> Factor {
+        match self {
+            Self::Passkey => Factor::Passkey,
+            Self::Totp { .. } => Factor::Totp,
+        }
+    }
+    fn stage(self) -> AuthStage {
+        match self {
+            Self::Passkey => AuthStage::Passkey,
+            Self::Totp { .. } => AuthStage::Totp,
+        }
+    }
+}
+
+impl Finisher<'_> {
+    async fn complete(
+        &self,
+        checked: Verified,
+        authenticator: &dyn AdminAuthenticator,
+        policy: &SecurityPolicy,
+    ) -> Result<CompletedEnrollment, DomainError> {
+        let token = authenticator.issue_token(TokenPurpose::Session).await?;
+        let digest = authenticator
             .token_digest(TokenPurpose::Session, token.clone())
             .await?;
         let session_id = self.ids.next_session_id().await?;
         let event_id = self.ids.next_audit_id().await?;
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let result = async {
-            let current = self.admins.lock(&mut tx, vec![admin.id()]).await?;
-            if current.as_slice() != [admin.clone()] {
-                return Err(denied());
-            }
-            let now = self.clock.now().await?;
-            input.proof.now = now;
-            authorize_confirmation(&admin, &input.proof)?;
-            if self
-                .sessions
-                .read_pending(&mut tx, input.proof.clone())
-                .await?
-                != pending
-            {
-                return Err(denied());
-            }
-            self.sessions.consume_pending(&mut tx, input.proof).await?;
+            let now = self
+                .consume_proof(&mut tx, &checked, Flow::Ordinary)
+                .await?;
+            let admin = checked.admin;
+            let factor = checked.factor.factor();
             self.admins
                 .consume_enrollment(
                     &mut tx,
@@ -514,11 +641,12 @@ impl FinishPasskeyEnrollment<'_> {
                     now,
                 )
                 .await?;
-            self.credentials.insert(&mut tx, credential).await?;
+            self.record(&mut tx, checked.credential, checked.factor)
+                .await?;
             self.admins
                 .restore(&mut tx, admin.id(), admin.epoch())
                 .await?;
-            let state = enrollment_session(session_id, &admin, now, self.policy, Factor::Passkey)?;
+            let state = enrollment_session(session_id, &admin, now, policy, factor)?;
             self.sessions
                 .insert(&mut tx, SessionRecord { digest, state })
                 .await?;
@@ -533,7 +661,7 @@ impl FinishPasskeyEnrollment<'_> {
                         subject: Some(Subject::Admin(admin.id())),
                         occurred_at: Some(now),
                         reason: Some(ReasonCode::Authentication),
-                        metadata: enrollment_metadata(&admin, Factor::Passkey)?,
+                        metadata: enrollment_metadata(&admin, factor)?,
                     })?,
                 )
                 .await
@@ -547,18 +675,103 @@ impl FinishPasskeyEnrollment<'_> {
         Ok(CompletedEnrollment { token })
     }
 
+    async fn complete_maintenance(&self, checked: Verified) -> Result<(), DomainError> {
+        let AuthPurpose::Maintenance(approval) = checked.proof.binding.purpose else {
+            return Err(denied());
+        };
+        let target = checked.admin.id();
+        let event = self.ids.next_audit_id().await?;
+        let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
+        let result = async {
+            let now = self
+                .consume_proof(&mut tx, &checked, Flow::Maintenance)
+                .await?;
+            self.admins
+                .consume_restore_grant(&mut tx, approval, target, now)
+                .await?;
+            self.record(&mut tx, checked.credential, checked.factor)
+                .await?;
+            self.audit
+                .append(
+                    &mut tx,
+                    AuditEntry::try_from(AuditInput {
+                        id: event,
+                        event_key: event,
+                        actor: Some(Actor::Admin(target)),
+                        action: Some(AuditAction::MaintenanceEnrollmentCompleted),
+                        subject: Some(Subject::Admin(target)),
+                        occurred_at: Some(now),
+                        reason: Some(ReasonCode::AdminRecovery),
+                        metadata: AuditMetadata::Factor(checked.factor.factor()),
+                    })?,
+                )
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            self.uow.rollback(tx).await?;
+            return Err(error);
+        }
+        self.uow.commit(tx).await
+    }
+
+    async fn consume_proof(
+        &self,
+        tx: &mut TxHandle,
+        checked: &Verified,
+        flow: Flow,
+    ) -> Result<time::OffsetDateTime, DomainError> {
+        let mut proof = checked.proof.clone();
+        let now = locked_now(self.admins, self.clock, tx, &checked.admin).await?;
+        proof.now = now;
+        flow.authorize(
+            self.admins,
+            tx,
+            &checked.admin,
+            &proof,
+            checked.factor.stage(),
+        )
+        .await?;
+        if self.sessions.read_pending(tx, proof.clone()).await? != checked.pending {
+            return Err(denied());
+        }
+        self.sessions.consume_pending(tx, proof).await?;
+        Ok(now)
+    }
+
+    async fn record(
+        &self,
+        tx: &mut TxHandle,
+        credential: CredentialRecord,
+        factor: VerifiedFactor,
+    ) -> Result<(), DomainError> {
+        let id = credential.state().id();
+        let epoch = credential.state().epoch();
+        let revision = credential.state().revision();
+        self.credentials.insert(tx, credential).await?;
+        if let VerifiedFactor::Totp { step } = factor {
+            self.credentials
+                .accept_totp_step(tx, id, epoch, revision, step)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn snapshot(
         &self,
         proof: &PendingCheck,
+        stage: AuthStage,
+        flow: Flow,
     ) -> Result<(AdminState, PendingView, SecretBytes), DomainError> {
-        let mut tx = self.uow.begin(TransactionMode::ReadOnly).await?;
+        let mut tx = self.uow.begin(flow.snapshot_mode()).await?;
         let result = async {
             let admin = self
                 .admins
                 .get(&mut tx, proof.binding.target)
                 .await?
                 .ok_or_else(denied)?;
-            authorize_confirmation(&admin, proof)?;
+            flow.authorize(self.admins, &mut tx, &admin, proof, stage)
+                .await?;
             let pending = self.sessions.read_pending(&mut tx, proof.clone()).await?;
             let protected_state = self
                 .sessions
@@ -578,21 +791,6 @@ impl FinishPasskeyEnrollment<'_> {
             }
         }
     }
-}
-
-fn authorize_confirmation(admin: &AdminState, proof: &PendingCheck) -> Result<(), DomainError> {
-    if proof.binding.stage != AuthStage::Passkey || proof.binding.credential_revision != Some(1) {
-        return Err(denied());
-    }
-    let AuthPurpose::Enrollment(purpose) = proof.binding.purpose else {
-        return Err(denied());
-    };
-    admin.check_enrollment(
-        proof.binding.target,
-        purpose,
-        proof.binding.epoch,
-        proof.now,
-    )
 }
 
 fn enrollment_metadata(admin: &AdminState, factor: Factor) -> Result<AuditMetadata, DomainError> {
@@ -681,10 +879,46 @@ impl FinishTotpEnrollment<'_> {
     /// Unknown commit never returns a session capability.
     pub async fn execute(
         &self,
-        mut input: FinishTotpEnrollmentInput,
+        input: FinishTotpEnrollmentInput,
     ) -> Result<CompletedEnrollment, DomainError> {
+        let checked = self.verify(input, Flow::Ordinary).await?;
+        self.finisher()
+            .complete(checked, self.authenticator, self.policy)
+            .await
+    }
+
+    /// # Errors
+    /// Requires a matched TOTP step bound to the exact unspent restore approval.
+    pub async fn finish_maintenance(
+        &self,
+        input: FinishTotpEnrollmentInput,
+    ) -> Result<(), DomainError> {
+        let checked = self.verify(input, Flow::Maintenance).await?;
+        self.finisher().complete_maintenance(checked).await
+    }
+
+    fn finisher(&self) -> Finisher<'_> {
+        Finisher {
+            uow: self.uow,
+            admins: self.admins,
+            sessions: self.sessions,
+            credentials: self.credentials,
+            audit: self.audit,
+            clock: self.clock,
+            ids: self.ids,
+        }
+    }
+
+    async fn verify(
+        &self,
+        mut input: FinishTotpEnrollmentInput,
+        flow: Flow,
+    ) -> Result<Verified, DomainError> {
         input.proof.now = self.clock.now().await?;
-        let (admin, pending, envelope) = self.snapshot(&input.proof).await?;
+        let (admin, pending, envelope) = self
+            .finisher()
+            .snapshot(&input.proof, AuthStage::Totp, flow)
+            .await?;
         let step = self
             .authenticator
             .verify_totp(TotpCheck {
@@ -711,123 +945,12 @@ impl FinishTotpEnrollment<'_> {
             )?,
             CredentialMaterial::Totp { envelope },
         )?;
-        let token = self
-            .authenticator
-            .issue_token(TokenPurpose::Session)
-            .await?;
-        let digest = self
-            .authenticator
-            .token_digest(TokenPurpose::Session, token.clone())
-            .await?;
-        let session_id = self.ids.next_session_id().await?;
-        let event_id = self.ids.next_audit_id().await?;
-        let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
-        let result = async {
-            let current = self.admins.lock(&mut tx, vec![admin.id()]).await?;
-            if current.as_slice() != [admin.clone()] {
-                return Err(denied());
-            }
-            let now = self.clock.now().await?;
-            input.proof.now = now;
-            authorize_totp_confirmation(&admin, &input.proof)?;
-            if self
-                .sessions
-                .read_pending(&mut tx, input.proof.clone())
-                .await?
-                != pending
-            {
-                return Err(denied());
-            }
-            self.sessions.consume_pending(&mut tx, input.proof).await?;
-            self.admins
-                .consume_enrollment(
-                    &mut tx,
-                    admin.id(),
-                    admin.enrollment().ok_or_else(denied)?.clone(),
-                    now,
-                )
-                .await?;
-            self.credentials.insert(&mut tx, credential).await?;
-            self.credentials
-                .accept_totp_step(&mut tx, input.credential, admin.epoch(), 1, step)
-                .await?;
-            self.admins
-                .restore(&mut tx, admin.id(), admin.epoch())
-                .await?;
-            let state = enrollment_session(session_id, &admin, now, self.policy, Factor::Totp)?;
-            self.sessions
-                .insert(&mut tx, SessionRecord { digest, state })
-                .await?;
-            self.audit
-                .append(
-                    &mut tx,
-                    AuditEntry::try_from(AuditInput {
-                        id: event_id,
-                        event_key: event_id,
-                        actor: Some(Actor::Admin(admin.id())),
-                        action: Some(AuditAction::EnrollmentConfirmed),
-                        subject: Some(Subject::Admin(admin.id())),
-                        occurred_at: Some(now),
-                        reason: Some(ReasonCode::Authentication),
-                        metadata: enrollment_metadata(&admin, Factor::Totp)?,
-                    })?,
-                )
-                .await
-        }
-        .await;
-        if let Err(error) = result {
-            self.uow.rollback(tx).await?;
-            return Err(error);
-        }
-        self.uow.commit(tx).await?;
-        Ok(CompletedEnrollment { token })
+        Ok(Verified {
+            proof: input.proof,
+            admin,
+            pending,
+            credential,
+            factor: VerifiedFactor::Totp { step },
+        })
     }
-    async fn snapshot(
-        &self,
-        proof: &PendingCheck,
-    ) -> Result<(AdminState, PendingView, SecretBytes), DomainError> {
-        let mut tx = self.uow.begin(TransactionMode::ReadOnly).await?;
-        let result = async {
-            let admin = self
-                .admins
-                .get(&mut tx, proof.binding.target)
-                .await?
-                .ok_or_else(denied)?;
-            authorize_totp_confirmation(&admin, proof)?;
-            let pending = self.sessions.read_pending(&mut tx, proof.clone()).await?;
-            let envelope = self
-                .sessions
-                .verification_state(&mut tx, proof.clone())
-                .await?;
-            Ok((admin, pending, envelope))
-        }
-        .await;
-        match result {
-            Ok(value) => {
-                self.uow.commit(tx).await?;
-                Ok(value)
-            }
-            Err(error) => {
-                self.uow.rollback(tx).await?;
-                Err(error)
-            }
-        }
-    }
-}
-fn authorize_totp_confirmation(
-    admin: &AdminState,
-    proof: &PendingCheck,
-) -> Result<(), DomainError> {
-    if proof.binding.stage != AuthStage::Totp || proof.binding.credential_revision != Some(1) {
-        return Err(denied());
-    }
-    let AuthPurpose::Enrollment(purpose) = proof.binding.purpose else {
-        return Err(denied());
-    };
-    admin.check_enrollment(
-        proof.binding.target,
-        purpose,
-        proof.binding.epoch,
-        proof.now,
-    )
 }

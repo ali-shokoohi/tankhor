@@ -110,12 +110,17 @@ async fn rollback_creates_new_version_and_preserves_history() {
     harness.seed_versions();
 
     let input = RollbackInput {
+        operation: "019a53a0-0000-7000-8000-000000000046".parse().unwrap(),
         actor: fixture::digest(),
         subject: "setting:upload_max_mb".to_owned(),
         historical_version: fixture::id::<kernel::ids::VersionId>(50).to_string(),
     };
 
-    let draft = harness.service().execute(input).await.unwrap();
+    let draft = harness.service().execute(input.clone()).await.unwrap();
+    assert!(
+        harness.service().execute(input).await.is_err(),
+        "replayed rollback form created a second draft"
+    );
     assert_eq!(draft.current().unwrap().value(), ChangeValue::Number(10));
 
     // Verify history is preserved (both versions still exist).
@@ -154,6 +159,7 @@ async fn audit_rollback_has_complete_safe_fields_once() {
     harness.audit.fail_next_append();
 
     let input = RollbackInput {
+        operation: "019a53a0-0000-7000-8000-000000000046".parse().unwrap(),
         actor: fixture::digest(),
         subject: "setting:upload_max_mb".to_owned(),
         historical_version: fixture::id::<kernel::ids::VersionId>(50).to_string(),

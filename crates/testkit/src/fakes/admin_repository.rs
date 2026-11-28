@@ -50,6 +50,87 @@ fn check_authorization(
 
 #[async_trait::async_trait]
 impl AdminRepository for FakeAdminRepository {
+    async fn reserve_restore(
+        &self,
+        tx: &mut TxHandle,
+        c: &admin::ports::admin_repository::RestoreClaim,
+        event: kernel::ids::AuditId,
+    ) -> Result<bool, DomainError> {
+        self.store.with_write(tx, |s| {
+            if let Some((prior, ..)) = s.restore_dispositions.get(&c.approval) {
+                return if prior == c {
+                    Ok(false)
+                } else {
+                    Err(DomainError::conflict(ErrorCode::IdempotencyConflict))
+                };
+            }
+            let target = s.admins.get(&c.target).ok_or_else(stale)?;
+            if target.eligibility() != admin::domain::admin_state::Eligibility::Deactivated
+                || c.expires_at <= c.issued_at
+                || s.restore_dispositions.values().any(|(old, ..)| {
+                    old.consumption == c.consumption
+                        || (old.generation == c.generation && old.target == c.target)
+                })
+            {
+                return Err(stale());
+            }
+            s.restore_dispositions
+                .insert(c.approval, (c.clone(), event, target.epoch(), None));
+            Ok(true)
+        })
+    }
+    async fn matches_restore(
+        &self,
+        tx: &mut TxHandle,
+        c: &admin::ports::admin_repository::RestoreClaim,
+    ) -> Result<bool, DomainError> {
+        self.store
+            .with_read(tx, |s| match s.restore_dispositions.get(&c.approval) {
+                None => Ok(false),
+                Some((existing, ..)) if existing == c => Ok(true),
+                Some(_) => Err(DomainError::conflict(ErrorCode::IdempotencyConflict)),
+            })
+    }
+    async fn live_restore_grant(
+        &self,
+        tx: &mut TxHandle,
+        approval: [u8; 16],
+        target: AdminId,
+        now: OffsetDateTime,
+    ) -> Result<admin::ports::admin_repository::RestoreClaim, DomainError> {
+        self.store.with_write(tx, |s| {
+            let (claim, _, epoch, consumed) =
+                s.restore_dispositions.get(&approval).ok_or_else(stale)?;
+            let admin = s.admins.get(&target).ok_or_else(stale)?;
+            if claim.target != target
+                || consumed.is_some()
+                || admin.epoch() != *epoch
+                || admin.eligibility() != admin::domain::admin_state::Eligibility::Deactivated
+                || now < claim.issued_at
+                || now >= claim.expires_at
+            {
+                return Err(stale());
+            }
+            Ok(claim.clone())
+        })
+    }
+
+    async fn consume_restore_grant(
+        &self,
+        tx: &mut TxHandle,
+        approval: [u8; 16],
+        target: AdminId,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError> {
+        self.live_restore_grant(tx, approval, target, now).await?;
+        self.store.with_write(tx, |s| {
+            s.restore_dispositions
+                .get_mut(&approval)
+                .ok_or_else(stale)?
+                .3 = Some(now);
+            Ok(())
+        })
+    }
     async fn find_by_identity(
         &self,
         tx: &mut TxHandle,

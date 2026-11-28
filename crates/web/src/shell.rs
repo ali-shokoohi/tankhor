@@ -237,6 +237,7 @@ struct ShellState {
 
 async fn handle_console_shell(
     State(state): State<ShellState>,
+    csrf: Option<axum::Extension<crate::security::CsrfContext>>,
     headers: HeaderMap,
     Query(query): Query<ShellQuery>,
 ) -> Response {
@@ -246,7 +247,11 @@ async fn handle_console_shell(
         crate::presentation::resolve_stored_theme(query.theme.as_deref(), &headers, state.cookies);
 
     let prefs = ShellPreferences::new(locale, theme);
-    match ShellView::foundation(&state.catalog, prefs, "", None)
+    let token = csrf
+        .as_ref()
+        .and_then(|c| std::str::from_utf8(c.expected_bytes()).ok())
+        .unwrap_or_default();
+    match ShellView::foundation(&state.catalog, prefs, token, None)
         .ok()
         .and_then(|view| view.render_html().ok())
     {

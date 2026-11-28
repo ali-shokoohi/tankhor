@@ -103,6 +103,10 @@ body.tk-console {
   border-radius: var(--tk-radius-control);
 }
 
+.tk-console main a {
+  color: var(--tk-color-text-primary);
+}
+
 .tk-nav-link:focus-visible,
 .tk-control:focus-visible,
 .tk-button:focus-visible {
@@ -194,6 +198,13 @@ body.tk-console {
   background-color: var(--tk-color-surface);
   border: 1px solid var(--tk-color-border);
   border-radius: var(--tk-radius-panel);
+}
+
+/* Let audit identifiers and continuous metadata wrap inside their columns. */
+.tk-shell-main table {
+  inline-size: 100%;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
 }
 
 .tk-heading-1 {

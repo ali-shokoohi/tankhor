@@ -29,8 +29,12 @@ impl AuditRepositoryContractHarness for Harness {
     }
 
     async fn fail_next_append(&self) -> Result<(), DomainError> {
-        // The fixture's nontransactional sequence is armed for this contract call.
-        // Avoid changing database objects while the caller's transaction holds locks.
+        // setval is nontransactional: arm exactly the next append without
+        // depending on the number of events written by earlier contract cases.
+        sqlx::query("SELECT setval('contract_audit_failure', 1, false)")
+            .execute(self.database.admin_pool())
+            .await
+            .map_err(|_| unavailable())?;
         Ok(())
     }
 
@@ -76,7 +80,9 @@ impl AuditRepositoryContractHarness for Harness {
         event: admin::domain::audit::AuditEntry,
     ) -> Result<(), DomainError> {
         use admin::domain::audit::{Actor, AuditMetadata, Subject};
-        let Actor::Admin(actor) = event.actor();
+        let Actor::Admin(actor) = event.actor() else {
+            panic!("historical schedules require admin actors")
+        };
         let Subject::Change(change) = event.subject() else {
             panic!("change fixture")
         };
@@ -160,7 +166,7 @@ async fn audit_repository_contract_postgres(
     let uow = PostgresUnitOfWork::new(runtime);
     let repository = PostgresAuditRepository::new(uow.clone());
     sqlx::raw_sql(
-        "CREATE SEQUENCE contract_audit_failure MINVALUE -10 START -10;
+        "CREATE SEQUENCE contract_audit_failure START 2;
          CREATE FUNCTION contract_fail_next_audit_append()
          RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER AS $$
          BEGIN

@@ -23,12 +23,30 @@ fn entry(n: u8, action: AuditAction) -> AuditEntry {
     AuditEntry::try_from(AuditInput {
         id: format!("019a53a0-0000-7000-8000-{n:012}").parse().unwrap(),
         event_key: format!("019a53a0-0001-7000-8000-{n:012}").parse().unwrap(),
-        actor: Some(Actor::Admin(admin())),
+        actor: Some(if action == AuditAction::RestoreEnrollmentGranted {
+            Actor::RecoveryCoordinator(
+                kernel::ids::CoordinatorId::try_new(admin().as_uuid()).unwrap(),
+            )
+        } else {
+            Actor::Admin(admin())
+        }),
         action: Some(action),
         subject: Some(Subject::Admin(admin())),
         occurred_at: Some(OffsetDateTime::UNIX_EPOCH + Duration::seconds(i64::from(n - 1))),
-        reason: Some(ReasonCode::Authentication),
-        metadata: if action == AuditAction::SignedIn {
+        reason: Some(
+            if matches!(
+                action,
+                AuditAction::RestoreEnrollmentGranted | AuditAction::MaintenanceEnrollmentCompleted
+            ) {
+                ReasonCode::AdminRecovery
+            } else {
+                ReasonCode::Authentication
+            },
+        ),
+        metadata: if matches!(
+            action,
+            AuditAction::SignedIn | AuditAction::MaintenanceEnrollmentCompleted
+        ) {
             AuditMetadata::Factor(Factor::Totp)
         } else {
             AuditMetadata::None
@@ -45,6 +63,62 @@ async fn body(response: axum::response::Response) -> String {
             .to_vec(),
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn restore_grant_is_searchable_by_typed_actor_and_action() {
+    let fixture = Fixture::new();
+    let token = seed_console_session(
+        &fixture,
+        admin(),
+        "019a53a0-0000-7000-8000-000000000022".parse().unwrap(),
+    )
+    .await;
+    let grant = entry(2, AuditAction::RestoreEnrollmentGranted);
+    let completion = entry(3, AuditAction::MaintenanceEnrollmentCompleted);
+    fixture.store.seed(|state| {
+        state.audit_entries.insert(grant.id(), grant.clone());
+        state
+            .audit_entries
+            .insert(completion.id(), completion.clone());
+    });
+    let actor = format!("recovery_coordinator:{}", admin());
+    let response = audit_router(fixture.services.clone(), CookieSecurityPolicy::production())
+        .oneshot(
+            Request::get(format!(
+                "/console/audit?actor={actor}&action=restore_enrollment_granted"
+            ))
+            .header(
+                header::COOKIE,
+                format!("__Host-tankhor_admin_session={token}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert!(html.contains(&grant.id().to_string()));
+    assert!(html.contains(&format!(">{actor}</code>")));
+    assert!(html.contains(">restore_enrollment_granted</code>"));
+    let response = audit_router(fixture.services.clone(), CookieSecurityPolicy::production())
+        .oneshot(
+            Request::get("/console/audit?action=maintenance_enrollment_completed")
+                .header(
+                    header::COOKIE,
+                    format!("__Host-tankhor_admin_session={token}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body(response).await;
+    assert!(html.contains(&completion.id().to_string()));
+    assert!(html.contains(">maintenance_enrollment_completed</code>"));
+    assert!(!html.contains(&grant.id().to_string()));
 }
 
 #[tokio::test]

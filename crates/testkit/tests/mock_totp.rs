@@ -21,9 +21,68 @@ use std::sync::{Arc, Mutex};
 #[path = "support/totp_fixture.rs"]
 mod fixture;
 
+#[tokio::test]
+async fn factor_choices_resolve_primary_before_reading_credentials() {
+    use admin::application::factor_choices::GetFactorChoices;
+    use admin::domain::auth_state::AuthPurpose;
+    use kernel::ports::unit_of_work::TransactionMode;
+
+    let mut uow = MockUnitOfWork::new();
+    let store = StoreId::new();
+    uow.expect_begin().once().returning(move |mode| {
+        assert_eq!(mode, TransactionMode::ReadOnly);
+        Ok(TxHandle::new(store, mode, ()))
+    });
+    uow.expect_commit().once().returning(|_| Ok(()));
+    let mut clock = MockClock::new();
+    clock.expect_now().once().returning(|| Ok(fixture::now()));
+    let mut sessions = MockSessionStore::new();
+    sessions
+        .expect_primary_binding()
+        .once()
+        .returning(|_, reference, browser, purpose, now| {
+            let proof = fixture::check();
+            assert_eq!(
+                (reference, browser, purpose, now),
+                (
+                    proof.reference,
+                    proof.binding.browser.clone(),
+                    AuthPurpose::SignIn,
+                    fixture::now()
+                )
+            );
+            Ok(proof.binding)
+        });
+    let mut credentials = MockAdminCredentialRepository::new();
+    credentials
+        .expect_list_active()
+        .once()
+        .returning(|_, target| {
+            assert_eq!(target, fixture::admin().id());
+            Ok(vec![fixture::credential(fixture::secret(
+                "private-envelope",
+            ))])
+        });
+    let proof = fixture::check();
+    let view = GetFactorChoices {
+        uow: &uow,
+        sessions: &sessions,
+        credentials: &credentials,
+        clock: &clock,
+    }
+    .execute(proof.reference, proof.binding.browser.clone())
+    .await
+    .unwrap();
+    assert_eq!(view.proof.binding, proof.binding);
+    assert_eq!(view.choices.len(), 1);
+    assert_eq!(view.choices[0].id, fixture::credential_id());
+    assert_eq!(view.choices[0].revision, 1);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Success,
+    StaleSelection,
     Invalid,
     CasFailure,
     AuditFailure,
@@ -35,7 +94,8 @@ enum Outcome {
 )]
 async fn drive(outcome: Outcome) {
     let events = Arc::new(Mutex::new(Vec::new()));
-    let valid = outcome != Outcome::Invalid;
+    let stale = outcome == Outcome::StaleSelection;
+    let valid = !matches!(outcome, Outcome::Invalid | Outcome::StaleSelection);
     let writes = matches!(outcome, Outcome::Success | Outcome::AuditFailure);
     let store = StoreId::new();
     let mut uow = MockUnitOfWork::new();
@@ -48,7 +108,11 @@ async fn drive(outcome: Outcome) {
         });
     let log = events.clone();
     uow.expect_commit()
-        .times(if outcome == Outcome::Success { 2 } else { 1 })
+        .times(if outcome == Outcome::Success {
+            2
+        } else {
+            usize::from(!stale)
+        })
         .returning(move |mut tx| {
             tx.take::<()>(store)?;
             log.lock().unwrap().push("commit");
@@ -58,7 +122,7 @@ async fn drive(outcome: Outcome) {
     uow.expect_rollback()
         .times(usize::from(matches!(
             outcome,
-            Outcome::CasFailure | Outcome::AuditFailure
+            Outcome::CasFailure | Outcome::AuditFailure | Outcome::StaleSelection
         )))
         .returning(move |mut tx| {
             tx.take::<()>(store)?;
@@ -137,7 +201,7 @@ async fn drive(outcome: Outcome) {
     let log = events.clone();
     crypto
         .expect_verify_totp()
-        .times(1)
+        .times(usize::from(!stale))
         .returning(move |request| {
             assert_eq!(log.lock().unwrap().last(), Some(&"commit"));
             assert_eq!(request.context, fixture::context());
@@ -188,7 +252,7 @@ async fn drive(outcome: Outcome) {
     ids.expect_next_audit_id()
         .times(usize::from(valid))
         .returning(|| Ok("019a53a0-0000-7000-8000-000000000010".parse().unwrap()));
-    let result = FinishTotp {
+    let service = FinishTotp {
         uow: &uow,
         admins: &admins,
         credentials: &credentials,
@@ -198,15 +262,20 @@ async fn drive(outcome: Outcome) {
         clock: &clock,
         ids: &ids,
         policy: &fixture::policy(),
-    }
-    .execute(FinishTotpInput {
+    };
+    let input = FinishTotpInput {
         proof: fixture::check(),
         credential: fixture::credential_id(),
         code: fixture::secret("654321"),
-    })
-    .await;
+    };
+    let result = if stale {
+        service.execute_selected(input, 2).await
+    } else {
+        service.execute(input).await
+    };
     assert_eq!(result.is_ok(), outcome == Outcome::Success);
     let expected: &[&str] = match outcome {
+        Outcome::StaleSelection => &["begin", "rollback"],
         Outcome::Invalid => &["begin", "commit", "verify"],
         Outcome::CasFailure => &[
             "begin",
@@ -241,6 +310,11 @@ async fn drive(outcome: Outcome) {
         ],
     };
     assert_eq!(events.lock().unwrap().as_slice(), expected);
+}
+
+#[tokio::test]
+async fn rotated_totp_selection_rejected_before_crypto() {
+    drive(Outcome::StaleSelection).await;
 }
 #[tokio::test]
 async fn totp_step_and_session_audit_commit_once() {

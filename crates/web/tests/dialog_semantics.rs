@@ -8,6 +8,7 @@ struct DialogFixture<'a> {
     title: &'a str,
     description: &'a str,
     close_label: &'a str,
+    confirm_label: &'a str,
     return_focus_id: &'a str,
 }
 
@@ -18,6 +19,7 @@ fn dialog_has_named_controls_and_focus_return_metadata() {
         title: "Confirm publication",
         description: "Review the approved revision before publishing.",
         close_label: "Cancel and return",
+        confirm_label: "Publish now",
         return_focus_id: "publish-change",
     }
     .render()

@@ -1,14 +1,4 @@
-//! Foundational router assembly keeping undelivered management and authentication routes unregistered.
-//!
-//! Wires only delivered Phase 2 surfaces:
-//! - Bilingual console shell and vendored local assets (`/console`, `/static/...`)
-//! - Versioned `/api/v1/health` and `/api/v1/openapi.json`
-//! - Vendored `/api/docs` Swagger UI
-//! - Strict CSP, bounded body limit, bounded concurrency limit, and CSRF enforcement
-//!
-//! Story authentication/management routes (`/console/access`, `/console/settings`,
-//! `/console/flags`, `/console/audit`, etc.) remain explicitly unregistered (returning 404)
-//! until their corresponding Phase 3–6 tasks deliver them.
+//! Delivered Console and API router assembly under shared transport limits and CSP.
 
 use std::sync::Arc;
 
@@ -27,7 +17,7 @@ use web::middleware::concurrency_limit::{
 use web::middleware::csp::apply_csp_middleware;
 use web::security::CookieSecurityPolicy;
 use web::security::{CsrfProtectionState, SecurityPolicyError, enforce_csrf_middleware};
-use web::shell::shell_router;
+use web::shell::shell_router_with_cookies;
 
 use crate::config::RuntimeEnvironment;
 use crate::transport_policy::TransportPolicy;
@@ -67,15 +57,52 @@ pub fn build_foundation_router(
     };
 
     let csrf_state = CsrfProtectionState::new(expected_origin, csrf_catalog, Locale::Fa)?;
-    let console = shell_router(shell_catalog).layer(middleware::from_fn_with_state(
-        csrf_state.clone(),
-        enforce_csrf_middleware,
-    ));
     let cookies = if environment == RuntimeEnvironment::Production {
         CookieSecurityPolicy::production()
     } else {
         CookieSecurityPolicy::loopback_insecure_dev()
     };
+    let console = shell_router_with_cookies(shell_catalog, cookies)
+        .layer(middleware::from_fn_with_state(
+            csrf_state.clone(),
+            enforce_csrf_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            web::console::request_context::BrowserContextState {
+                services: access_services.clone(),
+                cookies,
+            },
+            web::console::request_context::browser_context,
+        ));
+    let registry =
+        web::console::registry_router(access_services.clone(), csrf_state.clone(), cookies)
+            .merge(web::console::changes::change_publication_router(
+                access_services.clone(),
+                csrf_state.clone(),
+                cookies,
+            ))
+            .merge(
+                web::console::publications::publications_router(
+                    access_services.clone(),
+                    csrf_state.clone(),
+                    cookies,
+                )
+                .route_layer(middleware::from_fn_with_state(
+                    cookies,
+                    web::console::guard::console_navigation,
+                )),
+            )
+            .merge(web::console::preferences::preferences_router(
+                csrf_state.clone(),
+                cookies,
+            ))
+            .layer(middleware::from_fn_with_state(
+                web::console::request_context::BrowserContextState {
+                    services: access_services.clone(),
+                    cookies,
+                },
+                web::console::request_context::browser_context,
+            ));
     let access = access_router(
         access_services.clone(),
         ConsoleCatalog::load_authoritative()?,
@@ -99,6 +126,7 @@ pub fn build_foundation_router(
 
     let router = console
         .merge(access)
+        .merge(registry)
         .merge(api_and_docs)
         .layer(middleware::from_fn_with_state(
             body_limit_state,

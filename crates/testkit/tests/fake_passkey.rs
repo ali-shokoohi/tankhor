@@ -75,6 +75,7 @@ async fn drive(outcome: Outcome) {
         policy: &policy,
     };
     let primary = fixture::check(AuthStage::PrimaryVerified);
+    clock.advance(time::Duration::nanoseconds(789));
     let started = begin
         .execute(BeginPasskeyInput {
             proof: primary.clone(),
@@ -103,6 +104,7 @@ async fn drive(outcome: Outcome) {
         .await
         .unwrap();
     let pending = store.try_read_committed().unwrap().admin_pending[reference.as_bytes()].clone();
+    assert_eq!(pending.state().created_at(), fixture::now());
     let mut request = fixture::start();
     request.context.challenge = pending.state().id();
     request.context.binding = started.binding.clone();
@@ -263,7 +265,10 @@ async fn drive(outcome: Outcome) {
         assert_eq!(entry.actor(), Actor::Admin(fixture::admin().id()));
         assert_eq!(entry.subject(), Subject::Admin(fixture::admin().id()));
         assert_eq!(entry.action(), AuditAction::SignedIn);
-        assert_eq!(entry.occurred_at(), fixture::now());
+        assert_eq!(
+            entry.occurred_at(),
+            fixture::now() + time::Duration::nanoseconds(789)
+        );
         assert_eq!(entry.reason(), ReasonCode::Authentication);
         assert_eq!(entry.metadata(), &AuditMetadata::Factor(Factor::Passkey));
         assert!(!format!("{entry:?}").contains("synthetic"));
@@ -275,7 +280,7 @@ async fn drive(outcome: Outcome) {
         assert!(
             after.admin_sessions[digest.as_bytes()]
                 .state
-                .check_access(&fixture::admin(), fixture::now())
+                .check_access(&fixture::admin(), entry.occurred_at())
                 .is_ok()
         );
         assert!(finish.execute(input).await.is_err());

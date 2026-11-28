@@ -42,6 +42,9 @@ async fn passkey_enrollment_authorization_is_not_console_access() {
         let audit = FakeAuditRepository::new(store.clone());
         let crypto = FakeAdminAuthenticator::controlled_fixture();
         let clock = FixedClock::new(fixture::now());
+        if scenario == "valid" {
+            clock.advance(time::Duration::nanoseconds(789));
+        }
         let ids = SequenceIdGenerator::new(100);
         store.seed(|state| {
             let target = if scenario == "authorization_expired" {
@@ -111,6 +114,16 @@ async fn passkey_enrollment_authorization_is_not_console_access() {
             assert_eq!(result.binding.stage, AuthStage::Passkey);
             assert_eq!(after.audit_entries.len(), 1);
             assert_eq!(after.admin_pending.len(), 2);
+            let ceremony = after
+                .admin_pending
+                .values()
+                .find(|p| p.state().binding().stage == AuthStage::Passkey)
+                .unwrap();
+            assert_eq!(
+                ceremony.state().created_at(),
+                fixture::now(),
+                "persist the same canonical creation time that is sealed"
+            );
             assert!(
                 service
                     .execute(BeginPasskeyEnrollmentInput { proof })

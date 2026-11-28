@@ -41,6 +41,7 @@ pub struct AdminSummary {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminList {
+    pub actor: AdminId,
     pub entries: Vec<AdminSummary>,
     pub next: Option<String>,
 }
@@ -75,6 +76,7 @@ impl ListAdmins<'_> {
             session.check_access(&admin, self.clock.now().await?)?;
             let page = self.admins.list(&mut tx, query).await?;
             Ok(AdminList {
+                actor: admin.id(),
                 entries: page
                     .entries
                     .into_iter()

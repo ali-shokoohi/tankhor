@@ -676,4 +676,104 @@ pub async fn admin_repository_contract<H: AdminRepositoryContractHarness>(h: &H)
     verify_atomic_recovery(h).await;
     verify_current_authority(h).await;
     verify_handles(h).await;
+    verify_restore_disposition(h).await;
+}
+
+async fn verify_restore_disposition<H: AdminRepositoryContractHarness>(h: &H) {
+    use admin::ports::admin_repository::RestoreClaim;
+    let r = h.repository();
+    let claim = RestoreClaim {
+        approval: [1; 16],
+        generation: [2; 16],
+        database: [3; 16],
+        consumption: [4; 16],
+        target: id(92),
+        identity: [5; 32],
+        digest: [6; 32],
+        coordinator: "019a53a0-0000-7000-8000-000000000007".parse().unwrap(),
+        issued_at: OffsetDateTime::UNIX_EPOCH,
+        expires_at: OffsetDateTime::UNIX_EPOCH + Duration::MINUTE,
+    };
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    r.invite(
+        &mut tx,
+        state(92, Eligibility::Deactivated, 7),
+        identity(92),
+    )
+    .await
+    .unwrap();
+    h.uow().commit(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    let event = "019a53a0-0000-7000-8000-000000000092".parse().unwrap();
+    assert!(r.reserve_restore(&mut tx, &claim, event).await.unwrap());
+    assert!(r.matches_restore(&mut tx, &claim).await.unwrap());
+    let now = claim.issued_at;
+    for (approval, target, at) in [
+        ([9; 16], claim.target, now),
+        (claim.approval, id(1), now),
+        (claim.approval, claim.target, now - Duration::SECOND),
+        (claim.approval, claim.target, claim.expires_at),
+    ] {
+        assert!(
+            r.live_restore_grant(&mut tx, approval, target, at)
+                .await
+                .is_err()
+        );
+        assert!(
+            r.consume_restore_grant(&mut tx, approval, target, at)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        r.live_restore_grant(&mut tx, claim.approval, claim.target, now)
+            .await
+            .unwrap(),
+        claim
+    );
+    r.consume_restore_grant(&mut tx, claim.approval, claim.target, now)
+        .await
+        .unwrap();
+    assert!(
+        r.live_restore_grant(&mut tx, claim.approval, claim.target, now)
+            .await
+            .is_err()
+    );
+    assert!(
+        r.consume_restore_grant(&mut tx, claim.approval, claim.target, now)
+            .await
+            .is_err()
+    );
+    assert!(r.matches_restore(&mut tx, &claim).await.unwrap());
+    assert!(!r.reserve_restore(&mut tx, &claim, event).await.unwrap());
+    let mut conflict = claim.clone();
+    conflict.digest = [7; 32];
+    assert!(r.reserve_restore(&mut tx, &conflict, event).await.is_err());
+    h.uow().rollback(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadOnly).await.unwrap();
+    assert!(!r.matches_restore(&mut tx, &claim).await.unwrap());
+    h.uow().commit(tx).await.unwrap();
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    assert!(r.reserve_restore(&mut tx, &claim, event).await.unwrap());
+    r.restore(&mut tx, claim.target, epoch(7)).await.unwrap();
+    assert!(
+        r.live_restore_grant(&mut tx, claim.approval, claim.target, now)
+            .await
+            .is_err()
+    );
+    r.invalidate_epoch(
+        &mut tx,
+        claim.target,
+        epoch(7),
+        epoch(8),
+        Invalidation::Deactivate,
+    )
+    .await
+    .unwrap();
+    assert!(
+        r.consume_restore_grant(&mut tx, claim.approval, claim.target, now)
+            .await
+            .is_err()
+    );
+    h.uow().rollback(tx).await.unwrap();
 }

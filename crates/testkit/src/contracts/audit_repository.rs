@@ -38,6 +38,12 @@ fn admin(number: u16) -> AdminId {
     AdminId::from_str(&format!("019a53a0-0000-7000-8000-{number:012x}")).unwrap()
 }
 
+fn coordinator(number: u16) -> Actor {
+    Actor::RecoveryCoordinator(
+        kernel::ids::CoordinatorId::try_new(admin(number).as_uuid()).unwrap(),
+    )
+}
+
 #[allow(clippy::too_many_lines)]
 fn entry(number: u16, actor: u16, seconds: i64, action: AuditAction) -> AuditEntry {
     let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(seconds);
@@ -68,6 +74,16 @@ fn entry(number: u16, actor: u16, seconds: i64, action: AuditAction) -> AuditEnt
                 before: None,
                 after: admin::domain::admin_state::Eligibility::Invited,
             },
+        ),
+        AuditAction::RestoreEnrollmentGranted => (
+            Subject::Admin(admin(2)),
+            ReasonCode::AdminRecovery,
+            AuditMetadata::None,
+        ),
+        AuditAction::MaintenanceEnrollmentCompleted => (
+            Subject::Admin(admin(actor)),
+            ReasonCode::AdminRecovery,
+            AuditMetadata::Factor(Factor::Totp),
         ),
         AuditAction::Recovered => (
             Subject::Admin(admin(2)),
@@ -152,7 +168,11 @@ fn entry(number: u16, actor: u16, seconds: i64, action: AuditAction) -> AuditEnt
     AuditEntry::try_from(AuditInput {
         id: audit_id(number),
         event_key: audit_id(number + 1000),
-        actor: Some(Actor::Admin(admin(actor))),
+        actor: Some(if action == AuditAction::RestoreEnrollmentGranted {
+            coordinator(actor)
+        } else {
+            Actor::Admin(admin(actor))
+        }),
         action: Some(action),
         subject: Some(subject),
         occurred_at: Some(at),
@@ -175,6 +195,8 @@ pub fn action_inventory() -> Vec<AuditEntry> {
         AuditAction::EnrollmentConfirmed,
         AuditAction::Invited,
         AuditAction::Recovered,
+        AuditAction::RestoreEnrollmentGranted,
+        AuditAction::MaintenanceEnrollmentCompleted,
         AuditAction::Published,
         AuditAction::ScheduledCancelled,
         AuditAction::Scheduled,
@@ -360,6 +382,8 @@ async fn verify_filters<H: AuditRepositoryContractHarness>(h: &H, events: &[Audi
     let at = OffsetDateTime::UNIX_EPOCH;
     let filters = [
         AuditFilter::new(Some(Actor::Admin(admin(1))), None, None, None, None).unwrap(),
+        // The same UUID names both an admin and a coordinator. Match both type and ID.
+        AuditFilter::new(Some(coordinator(1)), None, None, None, None).unwrap(),
         AuditFilter::new(None, Some(AuditAction::SignedIn), None, None, None).unwrap(),
         AuditFilter::new(None, None, Some(Subject::Admin(admin(2))), None, None).unwrap(),
         AuditFilter::new(
@@ -552,6 +576,7 @@ pub async fn audit_repository_contract<H: AuditRepositoryContractHarness>(h: &H)
         entry(1, 1, 10, AuditAction::SignedIn),
         entry(2, 2, 10, AuditAction::SignedIn),
         entry(3, 1, 20, AuditAction::Recovered),
+        entry(6, 1, 21, AuditAction::RestoreEnrollmentGranted),
         entry(8, 2, 30, AuditAction::SignedIn),
         entry(4, 1, 35, AuditAction::Published),
         entry(5, 1, 40, AuditAction::SignedIn),

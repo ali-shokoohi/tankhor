@@ -2,22 +2,19 @@
 
 use crate::{
     domain::{
-        admin_state::AdminState,
-        audit::{Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, ReasonCode, Subject},
         auth_state::{AuthPurpose, BindingDigest},
-        otp_state::{OtpBinding, OtpInput, OtpState},
         secrets::SecretBytes,
         security_policy::SecurityPolicy,
     },
     ports::{
-        admin_authenticator::AdminAuthenticator,
-        admin_repository::{AdminRepository, IdentityDigest},
+        admin_authenticator::{AdminAuthenticator, OtpIntakeContext, ProtectionContext},
+        admin_repository::AdminRepository,
         audit_repository::AuditRepository,
-        otp_challenge_repository::{OtpChallengeRepository, SubmissionCategory},
+        otp_challenge_repository::{Admission, OtpChallengeRepository, OtpIntent},
         rate_limit_repository::{
             RateLimitKey, RateLimitPurpose, RateLimitRepository, RateLimitScope,
         },
-        sms_sender::{OtpSms, SmsSender, SmsTemplate},
+        sms_sender::SmsSender,
     },
 };
 use kernel::{
@@ -29,7 +26,6 @@ use kernel::{
         unit_of_work::{TransactionMode, UnitOfWork},
     },
 };
-use time::OffsetDateTime;
 
 #[derive(Debug, Clone)]
 pub struct RequestOtp {
@@ -64,118 +60,26 @@ impl RequestAdminOtp<'_> {
         let phone = normalize_phone(&request.phone)?;
         let identity = self.authenticator.identity_digest(phone.clone()).await?;
         let now = self.clock.now().await?;
-        let Some(admin) = self.reserve(&request, identity, now).await? else {
-            return Ok(());
-        };
-        let id = self.ids.next_challenge_id().await?;
-        let otp = self.authenticator.issue_otp(id).await?;
-        let audit_id = self.ids.next_audit_id().await?;
-        let event_key = self.ids.next_audit_id().await?;
+        // Use the storage precision before sealing: the worker must reconstruct identical AAD.
+        let now = now
+            .replace_microsecond(now.microsecond())
+            .map_err(|_| invalid())?;
         let expires_at = now
             .checked_add(self.policy.otp_ttl().try_into().map_err(|_| invalid())?)
             .ok_or_else(invalid)?;
-        let binding = OtpBinding {
-            target: admin.id(),
-            browser: request.browser.clone(),
+        let context = OtpIntakeContext {
+            work: self.ids.next_challenge_id().await?,
+            identity,
+            browser: request.browser,
             purpose: request.purpose,
-            epoch: admin.epoch(),
-        };
-        let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
-        let persist = async {
-            let current = self.admins.lock(&mut tx, vec![admin.id()]).await?;
-            if current.first() != Some(&admin) || !eligible(&admin, request.purpose, now) {
-                return Err(denied());
-            }
-            let failures = if let Some(previous) = request.predecessor {
-                let old = self
-                    .otps
-                    .lock(&mut tx, previous)
-                    .await?
-                    .ok_or_else(denied)?;
-                if old.binding() != &binding {
-                    return Err(denied());
-                }
-                old.failed_attempts()
-            } else {
-                0
-            };
-            let state = OtpState::try_from(OtpInput {
-                id,
-                binding,
-                digest: otp.digest,
-                issued_at: now,
-                expires_at,
-                max_attempts: self
-                    .policy
-                    .otp_max_attempts()
-                    .get()
-                    .try_into()
-                    .map_err(|_| invalid())?,
-                failed_attempts: failures,
-            })?;
-            self.otps.issue(&mut tx, state, request.predecessor).await?;
-            self.audits
-                .append(
-                    &mut tx,
-                    AuditEntry::try_from(AuditInput {
-                        id: audit_id,
-                        event_key,
-                        actor: Some(Actor::Admin(admin.id())),
-                        action: Some(AuditAction::OtpRequested),
-                        subject: Some(Subject::Admin(admin.id())),
-                        occurred_at: Some(now),
-                        reason: Some(ReasonCode::Authentication),
-                        metadata: AuditMetadata::None,
-                    })?,
-                )
-                .await
-        }
-        .await;
-        if let Err(error) = persist {
-            self.uow.rollback(tx).await?;
-            return Err(error);
-        }
-        self.uow.commit(tx).await?;
-
-        let sms = OtpSms {
-            challenge: id,
-            recipient: phone,
-            code: otp.code,
-            template: SmsTemplate::AdminOtp,
+            predecessor: request.predecessor,
+            created_at: now,
             expires_at,
         };
-        let category = self.submit(sms).await;
-        let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
-        if let Err(error) = self.otps.record_submission(&mut tx, id, category).await {
-            self.uow.rollback(tx).await?;
-            return Err(error);
-        }
-        self.uow.commit(tx).await
-    }
-
-    async fn submit(&self, sms: OtpSms) -> SubmissionCategory {
-        let primary = self.primary.send_otp(sms.clone()).await;
-        if !matches!(
-            primary,
-            SubmissionCategory::Unavailable | SubmissionCategory::Unknown
-        ) {
-            return primary;
-        }
-        let secondary = self.secondary.send_otp(sms).await;
-        // A later rejection cannot prove that an ambiguous first attempt was not delivered.
-        if primary == SubmissionCategory::Unknown && secondary != SubmissionCategory::Accepted {
-            SubmissionCategory::Unknown
-        } else {
-            secondary
-        }
-    }
-
-    async fn reserve(
-        &self,
-        request: &RequestOtp,
-        identity: IdentityDigest,
-        now: OffsetDateTime,
-    ) -> Result<Option<AdminState>, DomainError> {
+        let recipient_envelope = self
+            .authenticator
+            .protect(ProtectionContext::OtpRecipient(context.clone()), phone)
+            .await?;
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let check = async {
             let subject = self
@@ -185,7 +89,7 @@ impl RequestAdminOtp<'_> {
                     RateLimitKey::new(
                         RateLimitScope::Subject,
                         RateLimitPurpose::Send,
-                        *identity.as_bytes(),
+                        *context.identity.as_bytes(),
                     ),
                     self.policy.subject_rate_limit(),
                     now,
@@ -207,17 +111,26 @@ impl RequestAdminOtp<'_> {
             if !subject.allowed || !origin.allowed {
                 return Ok(None);
             }
-            Ok(self
-                .admins
-                .find_by_identity(&mut tx, identity)
-                .await?
-                .filter(|admin| eligible(admin, request.purpose, now)))
+            self.otps
+                .admit(
+                    &mut tx,
+                    OtpIntent {
+                        context,
+                        recipient_envelope,
+                    },
+                    self.policy.otp_intake_capacity(),
+                )
+                .await
+                .map(Some)
         }
         .await;
         match check {
-            Ok(admin) => {
+            Ok(admission) => {
                 self.uow.commit(tx).await?;
-                Ok(admin)
+                if admission == Some(Admission::Full) {
+                    return Err(DomainError::unavailable(ErrorCode::PrerequisiteUnavailable));
+                }
+                Ok(())
             }
             Err(error) => {
                 self.uow.rollback(tx).await?;
@@ -227,24 +140,8 @@ impl RequestAdminOtp<'_> {
     }
 }
 
-fn eligible(admin: &AdminState, purpose: AuthPurpose, now: OffsetDateTime) -> bool {
-    match purpose {
-        AuthPurpose::SignIn => admin.is_eligible(),
-        AuthPurpose::Enrollment(purpose) => admin.enrollment().is_some_and(|authorization| {
-            authorization.purpose() == purpose
-                && authorization.epoch() == admin.epoch()
-                && authorization.status() == crate::domain::admin_state::EnrollmentStatus::Pending
-                && authorization.authorized_at() <= now
-                && now < authorization.expires_at()
-        }),
-    }
-}
-
 fn invalid() -> DomainError {
     DomainError::validation(ErrorCode::InvalidValue)
-}
-fn denied() -> DomainError {
-    DomainError::unauthorised(ErrorCode::AuthenticationRequired)
 }
 
 pub(super) fn normalize_phone(phone: &SecretBytes) -> Result<SecretBytes, DomainError> {

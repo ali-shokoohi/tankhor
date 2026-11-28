@@ -5,7 +5,7 @@ use crate::{
         admin_state::AdminState,
         audit::{Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, ReasonCode, Subject},
         auth_state::{AuthBinding, AuthInput, AuthPurpose, AuthStage, AuthState, BindingDigest},
-        otp_state::OtpState,
+        otp_state::{OtpBinding, OtpState},
         secrets::SecretBytes,
         security_policy::SecurityPolicy,
     },
@@ -41,6 +41,16 @@ pub struct VerifyOtp {
     pub purpose: AuthPurpose,
 }
 
+/// Browser verification contains no client-supplied challenge locator.
+#[derive(Debug, Clone)]
+pub struct BrowserVerifyOtp {
+    pub phone: SecretBytes,
+    pub code: SecretBytes,
+    pub browser: BindingDigest,
+    pub origin: BindingDigest,
+    pub purpose: AuthPurpose,
+}
+
 /// Opaque capability for a short-lived, browser-bound second-factor flow only.
 #[derive(Debug)]
 pub struct PrimaryProof {
@@ -65,7 +75,36 @@ impl VerifyAdminOtp<'_> {
     /// # Errors
     /// Refuses invalid/expired/replayed proofs, stale authority, throttling and dependency failures.
     pub async fn execute(&self, request: VerifyOtp) -> Result<PrimaryProof, DomainError> {
-        let (admin, otp) = self.snapshot(&request).await?;
+        let id = request.challenge;
+        self.verify(
+            BrowserVerifyOtp {
+                phone: request.phone,
+                code: request.code,
+                browser: request.browser,
+                origin: request.origin,
+                purpose: request.purpose,
+            },
+            Some(id),
+        )
+        .await
+    }
+
+    /// Resolve the unique pending head after charging both verification limits.
+    /// # Errors
+    /// Refuses absent, ambiguous, non-current or invalid proofs.
+    pub async fn execute_browser(
+        &self,
+        request: BrowserVerifyOtp,
+    ) -> Result<PrimaryProof, DomainError> {
+        self.verify(request, None).await
+    }
+
+    async fn verify(
+        &self,
+        request: BrowserVerifyOtp,
+        locator: Option<ChallengeId>,
+    ) -> Result<PrimaryProof, DomainError> {
+        let (admin, otp) = self.snapshot(&request, locator).await?;
         let valid = self
             .authenticator
             .verify_otp(otp.id(), request.code, otp.digest().clone())
@@ -177,7 +216,11 @@ impl VerifyAdminOtp<'_> {
         })
     }
 
-    async fn snapshot(&self, request: &VerifyOtp) -> Result<(AdminState, OtpState), DomainError> {
+    async fn snapshot(
+        &self,
+        request: &BrowserVerifyOtp,
+        locator: Option<ChallengeId>,
+    ) -> Result<(AdminState, OtpState), DomainError> {
         let identity = self
             .authenticator
             .identity_digest(normalize_phone(&request.phone)?)
@@ -217,7 +260,21 @@ impl VerifyAdminOtp<'_> {
             let Some(admin) = self.admins.find_by_identity(&mut tx, identity).await? else {
                 return Ok(None);
             };
-            let Some(otp) = self.otps.lock(&mut tx, request.challenge).await? else {
+            let challenge = if let Some(id) = locator {
+                id
+            } else {
+                let binding = OtpBinding {
+                    target: admin.id(),
+                    browser: request.browser.clone(),
+                    purpose: request.purpose,
+                    epoch: admin.epoch(),
+                };
+                let Some(id) = self.otps.find_pending_by_binding(&mut tx, binding).await? else {
+                    return Ok(None);
+                };
+                id
+            };
+            let Some(otp) = self.otps.lock(&mut tx, challenge).await? else {
                 return Ok(None);
             };
             if otp.binding().target != admin.id()
@@ -262,7 +319,7 @@ fn authorize(
         AuthPurpose::Enrollment(purpose) => {
             admin.check_enrollment(admin.id(), purpose, admin.epoch(), now)
         }
-        AuthPurpose::SignIn => Err(denied()),
+        AuthPurpose::SignIn | AuthPurpose::Maintenance(_) => Err(denied()),
     }
 }
 fn denied() -> DomainError {

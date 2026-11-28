@@ -65,7 +65,10 @@ impl PendingRecord {
             || provisioning.as_ref().is_some_and(|v| v.expose().is_empty())
             || (provisioning.is_some()
                 && (binding.stage != AuthStage::Totp
-                    || !matches!(binding.purpose, AuthPurpose::Enrollment(_))))
+                    || !matches!(
+                        binding.purpose,
+                        AuthPurpose::Enrollment(_) | AuthPurpose::Maintenance(_)
+                    )))
         {
             return Err(DomainError::validation(ErrorCode::InvalidValue));
         }
@@ -234,6 +237,17 @@ pub trait SessionStore: Send + Sync {
         tx: &mut TxHandle,
         check: PendingCheck,
     ) -> Result<PendingView, DomainError>;
+
+    /// Resolve metadata of a live primary proof from independently derived proof and browser
+    /// digests. The stored target, session and epoch are never inferred from form input.
+    async fn primary_binding(
+        &self,
+        tx: &mut TxHandle,
+        reference: BindingDigest,
+        browser: BindingDigest,
+        purpose: AuthPurpose,
+        now: OffsetDateTime,
+    ) -> Result<AuthBinding, DomainError>;
 
     /// Internal verifier access to encrypted state only; never a client DTO.
     async fn verification_state(

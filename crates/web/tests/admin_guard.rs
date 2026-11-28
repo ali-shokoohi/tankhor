@@ -24,6 +24,135 @@ use web::{
     security::{CookieKind, CookieSecurityPolicy},
 };
 
+#[tokio::test]
+async fn anonymous_document_navigation_redirects_without_disclosing_protected_content() {
+    let fixture = Fixture::new();
+    let guard = AdminGuard::new(fixture.services.clone(), CookieSecurityPolicy::production());
+    let app = Router::new()
+        .route(
+            "/console/audit",
+            get(|| async { "private audit row" }).post(|| async { "private write" }),
+        )
+        .layer(middleware::from_fn_with_state(guard, require_admin));
+    for (method, accept, partial, redirect) in [
+        ("GET", "text/html", false, true),
+        ("HEAD", "text/html", false, true),
+        ("POST", "text/html", false, false),
+        ("GET", "application/json", false, false),
+        ("GET", "text/html", true, false),
+        ("GET", "text/html;q=0", false, false),
+    ] {
+        let mut req = Request::builder()
+            .method(method)
+            .uri("/console/audit?proof=private-canary")
+            .header(header::ACCEPT, accept)
+            .header(header::HOST, "untrusted.invalid")
+            .header("x-forwarded-host", "untrusted.invalid");
+        if partial {
+            req = req.header("hx-request", "true");
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        if redirect {
+            assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(
+                res.headers()[header::LOCATION],
+                "/console/sign-in?return=%2Fconsole%2Faudit"
+            );
+        } else {
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert!(!res.headers().contains_key(header::LOCATION));
+        }
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(
+            axum::body::to_bytes(res.into_body(), 4096)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn only_delivered_console_read_pages_are_return_destinations() {
+    use web::console::auth::safe_return_target;
+    for value in [
+        "/console",
+        "/console/settings",
+        "/console/flags",
+        "/console/audit",
+        "/console/settings/upload_max_mb",
+    ] {
+        assert_eq!(safe_return_target(Some(value)), value);
+    }
+    for value in [
+        "https://untrusted.invalid",
+        "//untrusted.invalid",
+        "javascript:test",
+        "/consoleevil",
+        "/console/sign-in",
+        "/console/sign-out",
+        "/console/preferences",
+        "/console/settings/upload_max_mb/drafts",
+        "/console/%2f%2fother",
+        "/console/../other",
+        "/console/\\foo",
+        "/console/%zz",
+        "/console/audit?token=canary",
+        "/console/audit\r\n",
+    ] {
+        assert_eq!(
+            safe_return_target(Some(value)),
+            "/console/admins",
+            "{value:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn anonymous_read_pages_in_delivered_routers_redirect_to_sign_in() {
+    let fixture = Fixture::new();
+    let cookies = CookieSecurityPolicy::production();
+    let app = web::console::access_router(
+        fixture.services.clone(),
+        fixture.catalog(),
+        fixture.csrf(),
+        cookies,
+    )
+    .merge(web::console::registry_router(
+        fixture.services.clone(),
+        fixture.csrf(),
+        cookies,
+    ));
+    for page in ["audit", "settings", "flags", "admins"] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/console/{page}"))
+                    .header(header::ACCEPT, "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT, "{page}");
+        assert_eq!(
+            res.headers()[header::LOCATION],
+            format!("/console/sign-in?return=%2Fconsole%2F{page}")
+        );
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(
+            axum::body::to_bytes(res.into_body(), 4096)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn production_docs_and_assets_require_admin() {

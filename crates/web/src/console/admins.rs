@@ -55,7 +55,12 @@ struct AdminsView {
     invite_phone: String,
     invite_submit: String,
     csrf: Option<String>,
-    admins: Vec<String>,
+    admins: Vec<AdminRow>,
+}
+
+struct AdminRow {
+    id: String,
+    recoverable: bool,
 }
 
 /// List administrators only after the `ListAdmins` service verifies current full access.
@@ -131,7 +136,10 @@ async fn handle_admin_list(
                         admins: page
                             .entries
                             .iter()
-                            .map(|entry| entry.id.to_string())
+                            .map(|entry| AdminRow {
+                                id: entry.id.to_string(),
+                                recoverable: entry.id != page.actor && entry.permissions.is_some(),
+                            })
                             .collect(),
                     }
                     .render()

@@ -1,6 +1,40 @@
 name: tankhor-dev
 
+# Optional private release services. The three env files are supplied by the
+# operator outside the build context. Only migrate receives owner credentials.
+x-release: &release
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  image: tankhor-foundation:release
+  profiles: [release]
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  environment:
+    TANKHOR_ENV: production
+    TANKHOR_ADAPTERS: real
+
 services:
+  migrate:
+    <<: *release
+    env_file: ["${TANKHOR_MIGRATE_ENV_FILE:-/run/tankhor/migrate.env}"]
+    command: [migrate]
+  seed:
+    <<: *release
+    env_file: ["${TANKHOR_SEED_ENV_FILE:-/run/tankhor/seed.env}"]
+    command: [seed-foundation, --system-id, "${TANKHOR_SYSTEM_ID:-}", --operation-id, "${TANKHOR_SEED_OPERATION_ID:-}"]
+  serve:
+    <<: *release
+    env_file: ["${TANKHOR_RUNTIME_ENV_FILE:-/run/tankhor/runtime.env}"]
+    volumes: ["${TANKHOR_GATE_DIRECTORY:-/run/tankhor/gates}:/run/tankhor/gates:ro"]
+    command: [serve]
+  worker:
+    <<: *release
+    env_file: ["${TANKHOR_RUNTIME_ENV_FILE:-/run/tankhor/runtime.env}"]
+    volumes: ["${TANKHOR_GATE_DIRECTORY:-/run/tankhor/gates}:/run/tankhor/gates:ro"]
+    command: [worker]
   postgres:
     image: postgres:16@sha256:933463a6c8eba2b9f5cd414138738cd8d5519cd2c471214c222652f547a66a32
     entrypoint: ["bash", "/opt/tankhor/postgres-entrypoint.sh"]

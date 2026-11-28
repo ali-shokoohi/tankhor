@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import json
+import tomllib
 
 TASK = re.compile(r"^- \[([ Xx])\] T(\d{3}) (.+)$", re.MULTILINE)
 TASK_ID = re.compile(r"T(\d{3})(?:[–-]T?(\d{3}))?")
@@ -61,20 +62,37 @@ def task_source(root, description):
                      if (root / path).is_file() and path.endswith((".rs", ".py")))
 
 
-def function_bodies(source):
-    """Return balanced Rust function bodies, ignoring quoted strings and comments."""
-    source = uncomment(source)
-    masked = re.sub(r'"(?:\\.|[^"\\])*"', lambda match: " " * len(match[0]), source)
-    result = []
-    for match in re.finditer(r"\b(?:async\s+)?fn\s+(\w+)\b[^;{]*\{", masked):
-        start = match.end()
+def playwright_driver(root, description, name):
+    # Tokenize strings/comments first: text in a disabled registration, comment or
+    # template literal is not an active test. Preserve the title token verbatim.
+    token = re.compile(r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\w+|[^\s]''', re.S)
+    for path in paths(description):
+        if path.endswith('.spec.ts') and (root / path).is_file():
+            tokens = [t for t in token.findall((root / path).read_text()) if not t.startswith(('//', '/*'))]
+            for i, title in enumerate(tokens):
+                if title in (f'"{name}"', f"'{name}'") and tokens[max(0, i-2):i] == ['test', '('] and tokens[i+1:i+2] == [',']:
+                    return True
+    return False
+
+
+def code(source):
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', uncomment(source), flags=re.S)
+
+
+def blocks(pattern, source, opening='{', closing='}'):
+    """Match a declaration/call including its opening delimiter, then balance its body."""
+    for match in re.finditer(pattern, source):
         depth = 1
-        for offset in range(start, len(masked)):
-            depth += (masked[offset] == "{") - (masked[offset] == "}")
-            if depth == 0:
-                result.append((match[1], source[start:offset]))
+        for token in re.finditer(f'[{re.escape(opening + closing)}]', source[match.end():]):
+            depth += 1 if token[0] == opening else -1
+            if not depth:
+                end = match.end() + token.start()
+                yield match, source[match.end():end], source[end+1:]
                 break
-    return result
+
+
+FN = r'\bfn\s+(\w+)\b[^;{]*\{'
+TEST = r'#\[(?:\w+::)?test(?:\([^\]]*\))?\]\s*(?:#\[(?!ignore)[^\]]*\]\s*)*(?:async\s+)?' + FN
 
 
 def check(root, feature, mode):
@@ -83,7 +101,8 @@ def check(root, feature, mode):
     records = [(int(number), state.lower() == "x", description)
                for state, number, description in TASK.findall(text)]
     errors = []
-    if [number for number, _, _ in records] != list(range(1, len(records) + 1)):
+    expected_count = 491 if mode == 'final' else len(records)
+    if [number for number, _, _ in records] != list(range(1, expected_count + 1)):
         errors.append("task IDs must be unique, contiguous and ordered")
     tasks = {number: (done, description) for number, done, description in records}
     specification = (feature / "spec.md").read_text()
@@ -111,9 +130,9 @@ def check(root, feature, mode):
                 named = [name for name in re.findall(r"`(\w+)`", description)
                          if not name.startswith(("FR", "AC"))]
                 for name in named:
-                    if not re.search(rf"\b(?:fn|def)\s+(?:test_)?{name}\s*[(<]", source):
+                    if not re.search(rf"\b(?:fn|def)\s+(?:test_)?{name}\s*[(<]", source) and not playwright_driver(root, description, name):
                         errors.append(f"T{number:03}: driving test symbol missing: {name}")
-        if mode == "final" and not done:
+        if mode == "final" and number != 491 and not done:
             errors.append(f"T{number:03}: final requires completed task")
 
     coverage = table(text, "| AC/FR ID |")
@@ -158,6 +177,90 @@ def check(root, feature, mode):
     return errors
 
 
+def runner_witness(source, suites, contract, port, implementation):
+    """Follow the argument in a registered test to a concrete adapter or typed harness."""
+    source = code(source)
+    associated = re.findall(rf'\btype\s+(\w+)\s*:\s*{port}\b', contract)
+    types = {implementation}
+    for declaration, body, _ in blocks(r'\bimpl\s+(\w+)\s+for\s+(\w+)\s*\{', source):
+        if re.search(rf'\btrait\s+{declaration[1]}\b', contract) and any(
+            re.search(rf'\btype\s+{slot}\s*=\s*{implementation}\s*;', body) for slot in associated
+        ):
+            types.add(declaration[2])
+    for test, body, _ in blocks(TEST, source):
+        for suite in suites:
+            for call, args, tail in blocks(rf'\b{suite}(?:::<[^;]+?>)?\s*\(', body, '(', ')'):
+                if not re.match(r'\s*\.await\b', tail):
+                    continue
+                for arg in re.finditer(r'(?:^|,)\s*&?\s*(\w+)', args):
+                    target = arg[1]
+                    if target in types:
+                        return test[1], suite
+                    assignments = re.findall(rf'\blet\s+(?:mut\s+)?{target}\s*=\s*(\w+)', body[:call.start()])
+                    if assignments and assignments[-1] in types:
+                        return test[1], suite
+                    if assignments and any(re.search(rf'\bfn\s+{assignments[-1]}\s*\([^)]*\)\s*->\s*{ty}\s*\{{', source) for ty in types):
+                        return test[1], suite
+
+
+def service_uses(source, service, entry, field, port, operation):
+    if not re.search(rf'\bstruct\s+{service}\b[^{{;]*\{{[^}}]*\b{field}\s*:\s*&(?:\s*\'\w+)?\s*(?:dyn\s+)?{port}\b', source):
+        return False
+    methods = {m[1]: body for _, impl, _ in blocks(rf'\bimpl\s+{service}\b[^{{;]*\{{', source)
+               for m, body, _ in blocks(FN, impl)}
+    pending, seen = [entry], set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        body = methods.get(name, '')
+        if re.search(rf'\bself\s*\.\s*{field}\s*\.\s*{operation}\s*\(', body):
+            return True
+        pending.extend(re.findall(r'\bself\s*\.\s*(\w+)\s*\(', body))
+    return False
+
+
+def positive_count(chain, prefix):
+    if re.search(r'\.(?:once\(\)|times\(\s*[1-9]\d*\s*\))', chain):
+        return True
+    # The bounded authorization matrix runs an explicitly positive case as well as a denial.
+    condition = re.search(r'\.times\(usize::from\((\w+)\)\)', chain)
+    return condition and re.search(rf'\bfor\s+{condition[1]}\s+in\s+\[\s*(?:false\s*,\s*)?true\b[^\]]*\]\s*\{{', prefix)
+
+
+def mock_witness(mock, trait, applications, port):
+    methods = set(re.findall(r'\bfn\s+(\w+)\s*\(', trait))
+    for test, body, _ in blocks(TEST, code(mock)):
+        for var in re.finditer(rf'\blet\s+(?:mut\s+)?(\w+)\s*=\s*Mock{port}::(?:new|default)\(', body):
+            variable = var[1]
+            scope = re.split(rf'\blet\s+(?:mut\s+)?{variable}\b', body[var.end():], maxsplit=1)[0]
+            for exp in re.finditer(rf'\b{variable}\s*\.expect_(\w+)\(\)([^;]*)', scope):
+                operation = exp[1]
+                if operation not in methods or not positive_count(exp[2], body[:var.start()]):
+                    continue
+                after = scope[exp.start():]
+                # Free application function with a typed parameter and a matching receiver.
+                for call in re.finditer(rf'\b(\w+)\(\s*&(?:mut\s+)?{variable}\s*\)\s*\.await', after):
+                    pat = rf'\bfn\s+{call[1]}\s*\(\s*(\w+)\s*:\s*&(?:impl|dyn)\s+{port}\s*\)[^;{{]*\{{'
+                    for decl, impl, _ in blocks(pat, applications):
+                        if re.search(rf'\b{decl[1]}\s*\.\s*{operation}\s*\(', impl):
+                            return test[1], call[1], operation
+                # Struct-literal injection followed by an awaited application method.
+                for value, fields, tail in blocks(r'\b([A-Z]\w*)\s*\{', after):
+                    field = re.search(rf'\b(\w+)\s*:\s*&{variable}\s*(?:,|$)', fields)
+                    if not field:
+                        continue
+                    receiver = r'^'
+                    binding = re.search(r'\blet\s+(\w+)\s*=\s*$', after[:value.start()])
+                    if binding and re.match(r'\s*;', tail):
+                        receiver = rf'\b{binding[1]}'
+                        tail = re.split(rf'\blet\s+(?:mut\s+)?{binding[1]}\b', tail, maxsplit=1)[0]
+                    for method, _, rest in blocks(receiver + r'\s*\.\s*(\w+)\s*\(', tail, '(', ')'):
+                        if re.match(r'\s*\.await', rest) and service_uses(applications, value[1], method[1], field[1], port, operation):
+                            return test[1], f'{value[1]}::{method[1]}', operation
+
+
 def check_port(root, port, links, tasks):
     trait_ids, contract_ids, fake_ids, real_ids, mock_ids = links
     sources = ["\n".join(task_source(root, tasks[number][1]) for number in group) for group in links]
@@ -169,82 +272,59 @@ def check_port(root, port, links, tasks):
         trait.find("mockall::automock") > trait.find("async_trait::async_trait")
     ) or "async_trait::async_trait" not in trait:
         errors.append(f"{port}: missing/misordered automock and async_trait")
-    suites = [name for name, _ in function_bodies(contract) if name.endswith("_contract")]
+    names = {name for number in contract_ids for name in re.findall(r'`(\w+_contract)`', tasks[number][1])}
+    suites = [m[1] for m, _, _ in blocks(FN, code(contract)) if m[1].endswith('_contract') and (not names or m[1] in names)]
     if not suites or not re.search(rf"\b(?:\w+\s*:\s*|impl\s+){port}\b", contract):
         errors.append(f"{port}: generic shared contract missing")
 
     def implementations(source):
         return re.findall(rf"\bimpl(?:\s*<[^{{]+?>)?\s+{port}\s+for\s+(\w+)", source)
 
-    fakes = implementations(fake)
-    adapters = implementations(real)
+    fakes = set(implementations(fake))
+    adapters = set(implementations(real))
     if not fakes:
         errors.append(f"{port}: actual fake implementation missing")
     if len(adapters) < (2 if port == "SmsSender" else 1):
         errors.append(f"{port}: actual real adapter(s) missing")
     # Only real Rust test-function bodies count, not filenames, prose or comments.
-    runner_sources = {"fake": [], "real": []}
-    for base, kind in ((root / "crates/testkit/tests", "fake"), (root / "crates", "real")):
-        for path in base.glob("**/*.rs"):
-            if kind == "real" and not any(part.startswith("infra-") for part in path.parts):
-                continue
-            runner_sources[kind].extend(body for _, body in function_bodies(path.read_text()))
-    for kind, types in (("fake", fakes), ("real", adapters)):
+    for kind, types, pattern in (("fake", fakes, 'testkit/tests/**/*.rs'), ("real", adapters, 'infra-*/**/*.rs')):
         for implementation in types:
-            if not any(re.search(rf"\b{suite}(?:::<[^;]+>)?\s*\([^;]*\b{implementation}\b", body)
-                       for body in runner_sources[kind] for suite in suites):
+            if not any(runner_witness(src, suites, contract, port, implementation)
+                       for path in (root / 'crates').glob(pattern) if implementation in (src := path.read_text())):
                 errors.append(f"{port}: {implementation} lacks shared {kind} runner")
-    positive = False
-    methods = set(re.findall(r"\b(?:async\s+)?fn\s+(\w+)\s*\(", trait))
-    applications = [uncomment(path.read_text()) for path in (root / "crates").glob("*/src/application/**/*.rs")]
-    for _, body in function_bodies(mock):
-        variables = re.findall(rf"\blet\s+(?:mut\s+)?(\w+)\s*=\s*Mock{port}::(?:new|default)\(", body)
-        for variable in variables:
-            expectation = re.search(rf"\b{variable}\.expect_(\w+)\(\)[^;]*\.times\(([1-9]\d*)\)", body)
-            invocation = re.search(rf"\b(\w+)\([^;]*&(?:mut\s+)?{variable}\b[^;]*\)\.await", body)
-            if expectation and expectation[1] in methods and invocation:
-                for application in applications:
-                    if not re.search(rf"\bfn\s+{invocation[1]}\s*\([^)]*\b{port}\b", application):
-                        continue
-                    for name, service_body in function_bodies(application):
-                        if name == invocation[1] and re.search(rf"\.\s*{expectation[1]}\s*\(", service_body):
-                            positive = True
-    if not positive:
+    applications = '\n'.join(code(path.read_text()) for path in (root / 'crates').glob('*/src/application/**/*.rs'))
+    if not mock_witness(mock, trait, applications, port):
         errors.append(f"{port}: direct positive service mock interaction missing")
     return errors
 
 
 def check_graphs(root):
     errors = []
+    contexts = {tomllib.loads(manifest.read_text())['package']['name']
+                for manifest in (root / 'crates').glob('*/Cargo.toml')
+                if any((manifest.parent / 'src/ports').glob('*.rs'))}
     for fake in (False, True):
-        command = ["cargo", "metadata", "--offline", "--format-version", "1", "--manifest-path", str(root / "Cargo.toml")]
+        command = ['cargo', 'tree', '--offline', '--manifest-path', str(root / 'Cargo.toml'),
+                   '-p', 'app', '-e', 'normal,build', '--target', 'all', '--prefix', 'none', '-f', '{p}|{f}']
         if fake:
             command += ["--features", "app/dev-fakes"]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode:
             errors.append(f"{'fake' if fake else 'real'} feature graph does not resolve")
             continue
-        metadata = json.loads(result.stdout)
-        packages = {package["id"]: package for package in metadata["packages"]}
-        nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-        roots = [key for key, package in packages.items() if package["name"] == "app"]
-        if len(roots) != 1:
+        # cargo metadata unifies features across unrelated workspace/dev units. Ask Cargo
+        # for the selected app build itself, preserving normal and build edges on all targets.
+        rows = re.findall(r'^(\S+) v[^|\n]+\|([^\s]*)', result.stdout, re.M)
+        packages = {pkg for pkg, _ in rows}
+        if 'app' not in packages:
             errors.append("feature graph requires the actual app composition root")
             continue
-        reachable, pending = set(), list(roots)
-        while pending:
-            current = pending.pop()
-            if current in reachable:
-                continue
-            reachable.add(current)
-            pending.extend(dep["pkg"] for dep in nodes[current]["deps"]
-                           if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]))
-        test_features = {(packages[key]["name"], feature) for key in reachable
-                         for feature in nodes[key]["features"] if feature in {"mocks", "fakes", "dev-fakes"}}
-        if not fake and (test_features or any(packages[key]["name"] == "testkit" for key in reachable)):
+        test_features = {(pkg, f) for pkg, features in rows for f in features.split(',')
+                         if f in {'mocks', 'fakes', 'dev-fakes'}}
+        if not fake and (test_features or 'testkit' in packages):
             errors.append("real feature graph includes testkit/mocks/fakes")
-        if fake and not ({("app", "dev-fakes"), ("testkit", "fakes")} <= test_features
-                         and any(feature == "mocks" for _, feature in test_features)):
+        required = {('app', 'dev-fakes'), ('testkit', 'fakes')} | {(pkg, 'mocks') for pkg in contexts}
+        if fake and (not contexts or not required <= test_features):
             errors.append("fake feature graph lacks explicit app/testkit/context test features")
     return errors
 

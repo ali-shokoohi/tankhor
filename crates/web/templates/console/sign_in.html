@@ -15,6 +15,7 @@
     <p>{{ introduction }}</p>
     <form method="post" action="/console/sign-in/request-code">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="purpose" value="{{ purpose }}">
       <input type="hidden" name="return" value="{{ return_target }}">
       <input type="hidden" name="lang" value="{{ lang }}">
       <input type="hidden" name="theme" value="{{ theme }}">

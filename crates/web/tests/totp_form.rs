@@ -27,6 +27,70 @@ use web::{
     security::{CookieKind, CookieSecurityPolicy, CsrfContext},
 };
 
+#[tokio::test]
+async fn otp_issued_primary_proof_completes_the_selected_totp_factor() {
+    use support::factor_fixture;
+    let fixture = Fixture::new();
+    let primary = factor_fixture::sign_in(&fixture).await;
+    let s = &fixture.services;
+    let binding = &primary.check.binding;
+    assert_eq!(binding.credential_revision, None);
+    let decision = admin::application::factor_choices::GetFactorChoices {
+        sessions: &*s.sessions,
+        credentials: &*s.credentials,
+        clock: &*s.clock,
+        uow: &*s.uow,
+    }
+    .execute(primary.check.reference.clone(), binding.browser.clone())
+    .await
+    .unwrap();
+    let choice = &decision.choices[0];
+    let cookies = CookieSecurityPolicy::production();
+    let cookie = format!(
+        "{}={}; {}={}",
+        CookieKind::PrimaryProof.cookie_name(cookies),
+        primary.proof,
+        CookieKind::PrimaryCeremony.cookie_name(cookies),
+        primary.browser
+    );
+    fixture.clock.advance(Duration::seconds(30));
+    let body = format!(
+        "credential={}&target={}&session={}&epoch={}&credential_revision={}&code=654322&csrf_token={CSRF}&lang=en",
+        choice.id,
+        binding.target,
+        binding.session,
+        binding.epoch.value(),
+        choice.revision
+    );
+    let app = totp_router(s.clone(), fixture.csrf(), cookies);
+    let post = || {
+        Request::post("/console/sign-in/totp")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, &cookie)
+            .extension(CsrfContext::new(CSRF))
+            .body(Body::from(body.clone()))
+            .unwrap()
+    };
+    let result = app.clone().oneshot(post()).await.unwrap();
+    assert_eq!(
+        result.status(),
+        StatusCode::SEE_OTHER,
+        "the selected credential revision is not the OTP proof revision"
+    );
+    assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(
+        result.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .starts_with("__Host-tankhor_admin_session=")
+    );
+    assert_eq!(
+        app.oneshot(post()).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn totp_form_requires_primary_and_second_factor() {

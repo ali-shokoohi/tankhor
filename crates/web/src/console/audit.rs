@@ -205,8 +205,9 @@ async fn handle_audit_search(
 }
 
 fn row(entry: &AuditSummary, catalog: &ConsoleCatalog, locale: Locale) -> Option<AuditRow> {
-    let (actor, subject) = match (entry.actor, entry.subject) {
-        (Actor::Admin(actor), subject) => (format!("admin:{actor}"), subject),
+    let actor = match entry.actor {
+        Actor::Admin(actor) => format!("admin:{actor}"),
+        Actor::RecoveryCoordinator(actor) => format!("recovery_coordinator:{actor}"),
     };
     let metadata = match &entry.metadata {
         admin::domain::audit::AuditMetadata::Schedule(schedule) => {
@@ -229,7 +230,7 @@ fn row(entry: &AuditSummary, catalog: &ConsoleCatalog, locale: Locale) -> Option
         id: entry.id.to_string(),
         actor,
         action: action_name(entry.action).to_owned(),
-        subject: match subject {
+        subject: match entry.subject {
             Subject::Admin(id) => format!("admin:{id}"),
             Subject::Publication(id) => format!("publication:{id}"),
             Subject::Change(id) => format!("change:{id}"),
@@ -243,8 +244,15 @@ fn row(entry: &AuditSummary, catalog: &ConsoleCatalog, locale: Locale) -> Option
 fn parse_actor(value: Option<&str>) -> Result<Option<Actor>, DomainError> {
     value
         .map(|value| {
-            let id = value.strip_prefix("admin:").ok_or_else(invalid)?;
-            id.parse().map(Actor::Admin).map_err(|_| invalid())
+            let (kind, id) = value.split_once(':').ok_or_else(invalid)?;
+            match kind {
+                "admin" => id.parse().map(Actor::Admin).map_err(|_| invalid()),
+                "recovery_coordinator" => id
+                    .parse()
+                    .map(Actor::RecoveryCoordinator)
+                    .map_err(|_| invalid()),
+                _ => Err(invalid()),
+            }
         })
         .transpose()
 }
@@ -274,6 +282,8 @@ fn parse_action(value: Option<&str>) -> Result<Option<AuditAction>, DomainError>
                 "enrollment_confirmed" => AuditAction::EnrollmentConfirmed,
                 "invited" => AuditAction::Invited,
                 "recovered" => AuditAction::Recovered,
+                "restore_enrollment_granted" => AuditAction::RestoreEnrollmentGranted,
+                "maintenance_enrollment_completed" => AuditAction::MaintenanceEnrollmentCompleted,
                 "published" => AuditAction::Published,
                 "scheduled_cancelled" => AuditAction::ScheduledCancelled,
                 "scheduled" => AuditAction::Scheduled,
@@ -297,6 +307,8 @@ fn action_name(action: AuditAction) -> &'static str {
         AuditAction::EnrollmentConfirmed => "enrollment_confirmed",
         AuditAction::Invited => "invited",
         AuditAction::Recovered => "recovered",
+        AuditAction::RestoreEnrollmentGranted => "restore_enrollment_granted",
+        AuditAction::MaintenanceEnrollmentCompleted => "maintenance_enrollment_completed",
         AuditAction::Published => "published",
         AuditAction::ScheduledCancelled => "scheduled_cancelled",
         AuditAction::Scheduled => "scheduled",

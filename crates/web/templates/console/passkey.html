@@ -4,7 +4,7 @@
 <body class="tk-console">{% include "../partials/foundation_chrome.html" %}<main id="main-content" class="tk-shell-main" tabindex="-1">
 <h1>{{ heading }}</h1>
 <output id="passkey-options" dir="ltr">{{ public_options }}</output>
-<p id="passkey-status" role="status" aria-live="polite"></p>
+<p id="passkey-status" role="status" aria-live="polite" data-failure="{{ "validation-invalid-value"|fluent(lang) }}"></p>
 <form method="post" action="/console/sign-in/passkey/finish">
   <input type="hidden" name="credential" value="{{ credential }}">
   <input type="hidden" name="target" value="{{ target }}">

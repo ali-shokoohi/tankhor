@@ -3,6 +3,7 @@
 pub mod admin_credential_repository;
 pub mod admin_repository;
 pub mod audit_repository;
+mod auth_purpose;
 pub mod change_repository;
 mod error;
 pub mod flag_repository;

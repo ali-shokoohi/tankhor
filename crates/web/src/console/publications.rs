@@ -77,6 +77,7 @@ struct VersionTemplate<'a> {
     title: String,
     version_id: String,
     subject: String,
+    operation: String,
     rollback_action: String,
     rollback_label: String,
     csrf_token: String,
@@ -226,7 +227,11 @@ async fn handle_version(
             String::from_utf8(context.expected_bytes().to_vec()).ok()
         })
         .unwrap_or_default();
+    let Ok(operation) = state.services.ids.next_change_id().await else {
+        return no_store(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    };
     let template = VersionTemplate {
+        operation: operation.to_string(),
         lang: locale.as_tag(),
         dir: locale.direction().as_str(),
         theme: crate::presentation::resolve_stored_theme(
@@ -261,6 +266,9 @@ async fn handle_rollback(
         return no_store((StatusCode::UNAUTHORIZED, Html(String::new())).into_response());
     };
     let fields = parse_form_fields(&body);
+    let Some(operation) = first_field(&fields, "operation").and_then(|s| s.parse().ok()) else {
+        return no_store(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+    };
     let service = Rollback {
         uow: state.services.uow.as_ref(),
         sessions: state.services.sessions.as_ref(),
@@ -274,6 +282,7 @@ async fn handle_rollback(
     };
     match service
         .execute(RollbackInput {
+            operation,
             actor,
             subject: first_field(&fields, "subject")
                 .unwrap_or_default()

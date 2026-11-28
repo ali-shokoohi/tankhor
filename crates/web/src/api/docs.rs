@@ -28,6 +28,8 @@ pub const SWAGGER_DOCS_PATH: &str = "/api/docs";
 /// undocumented `OpenAPI` endpoint from being exposed.
 pub fn swagger_docs_router(schema_policy: SchemaAccessPolicy) -> Router {
     let config = Config::new([OPENAPI_JSON_PATH])
+        // The standalone topbar logo injects an inline SVG stylesheet blocked by CSP.
+        .use_base_layout()
         .validator_url("none")
         .query_config_enabled(false);
     let router = Router::from(SwaggerUi::new(SWAGGER_DOCS_PATH).config(config));

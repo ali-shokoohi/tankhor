@@ -92,13 +92,14 @@ impl AuditRepository for PostgresAuditRepository {
                  revision_digest, before_value, after_value, draft_scheduled_at,
                  draft_scheduled_zone
              ) VALUES (
-                 $1, $2, 'admin', $3, $4, $5, $6, $7, $8, $9, $10,
-                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
-                 $25, $26, $27
+                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                 $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
+                 $26, $27, $28
              ) ON CONFLICT DO NOTHING",
         )
         .bind(entry.id().as_uuid())
         .bind(entry.event_key().as_uuid())
+        .bind(values.actor_type)
         .bind(values.actor_id)
         .bind(values.action)
         .bind(values.subject_type)
@@ -161,7 +162,7 @@ impl AuditRepository for PostgresAuditRepository {
 
     async fn search(&self, tx: &mut TxHandle, query: AuditQuery) -> Result<AuditPage, DomainError> {
         let filter = query.filter();
-        let actor_id = filter.actor().map(|Actor::Admin(id)| id.as_uuid());
+        let (actor_type, actor_id) = filter.actor().map(actor_parts).unzip();
         let action = filter.action().map(action_name);
         let (subject_type, subject_id) = filter.subject().map_or((None, None), |subject| {
             let (kind, id) = subject_parts(subject);
@@ -178,7 +179,7 @@ impl AuditRepository for PostgresAuditRepository {
                     revision_digest, before_value, after_value, draft_scheduled_at,
                  draft_scheduled_zone
              FROM audit_log
-             WHERE ($1::uuid IS NULL OR actor_id = $1)
+             WHERE ($1::uuid IS NULL OR (actor_id = $1 AND actor_type = $11))
                AND ($2::text IS NULL OR action = $2)
                AND ($3::text IS NULL OR subject_type = $3)
                AND ($4::uuid IS NULL OR subject_id = $4)
@@ -198,6 +199,7 @@ impl AuditRepository for PostgresAuditRepository {
         .bind(after.map_or(OffsetDateTime::UNIX_EPOCH, |cursor| cursor.occurred_at))
         .bind(after.map_or(Uuid::nil(), |cursor| cursor.id.as_uuid()))
         .bind(i64::from(query.limit()) + 1)
+        .bind(actor_type)
         .fetch_all(connection)
         .await
         .map_err(|error| map_sql(&error))?;
@@ -230,6 +232,7 @@ impl AuditRepository for PostgresAuditRepository {
 }
 
 struct InsertValues {
+    actor_type: &'static str,
     actor_id: Uuid,
     action: &'static str,
     subject_type: &'static str,
@@ -257,10 +260,11 @@ struct InsertValues {
 
 impl From<&AuditEntry> for InsertValues {
     fn from(entry: &AuditEntry) -> Self {
-        let Actor::Admin(actor) = entry.actor();
+        let (actor_type, actor_id) = actor_parts(entry.actor());
         let (subject_type, subject_id) = subject_parts(entry.subject());
         let mut values = Self {
-            actor_id: actor.as_uuid(),
+            actor_type,
+            actor_id,
             action: action_name(entry.action()),
             subject_type,
             subject_id,
@@ -424,10 +428,13 @@ impl AuditRow {
 
     #[allow(clippy::too_many_lines)]
     fn into_entry(self) -> Result<AuditEntry, DomainError> {
-        if self.actor_type != "admin" {
-            return Err(unavailable());
-        }
-        let actor = Actor::Admin(admin_id(self.actor_id)?);
+        let actor = match self.actor_type.as_str() {
+            "admin" => Actor::Admin(admin_id(self.actor_id)?),
+            "recovery_coordinator" => Actor::RecoveryCoordinator(
+                kernel::ids::CoordinatorId::try_new(self.actor_id).map_err(|_| unavailable())?,
+            ),
+            _ => return Err(unavailable()),
+        };
         let action = parse_action(&self.action)?;
         let subject = match self.subject_type.as_str() {
             "admin" => Subject::Admin(admin_id(self.subject_id)?),
@@ -442,8 +449,11 @@ impl AuditRow {
         let metadata = match action {
             AuditAction::OtpRequested
             | AuditAction::PrimaryVerified
+            | AuditAction::RestoreEnrollmentGranted
             | AuditAction::FoundationSeeded => AuditMetadata::None,
-            AuditAction::SignedIn | AuditAction::EnrollmentStarted => {
+            AuditAction::SignedIn
+            | AuditAction::EnrollmentStarted
+            | AuditAction::MaintenanceEnrollmentCompleted => {
                 AuditMetadata::Factor(parse_factor(self.factor.as_deref())?)
             }
             AuditAction::EnrollmentConfirmed => AuditMetadata::Enrollment {
@@ -551,6 +561,13 @@ fn subject_parts(subject: Subject) -> (&'static str, Uuid) {
     }
 }
 
+const fn actor_parts(actor: Actor) -> (&'static str, Uuid) {
+    match actor {
+        Actor::Admin(id) => ("admin", id.as_uuid()),
+        Actor::RecoveryCoordinator(id) => ("recovery_coordinator", id.as_uuid()),
+    }
+}
+
 const fn action_name(action: AuditAction) -> &'static str {
     match action {
         AuditAction::OtpRequested => "otp_requested",
@@ -560,6 +577,8 @@ const fn action_name(action: AuditAction) -> &'static str {
         AuditAction::EnrollmentConfirmed => "enrollment_confirmed",
         AuditAction::Invited => "invited",
         AuditAction::Recovered => "recovered",
+        AuditAction::RestoreEnrollmentGranted => "restore_enrollment_granted",
+        AuditAction::MaintenanceEnrollmentCompleted => "maintenance_enrollment_completed",
         AuditAction::Published => "published",
         AuditAction::ScheduledCancelled => "scheduled_cancelled",
         AuditAction::Scheduled => "scheduled",
@@ -580,6 +599,8 @@ fn parse_action(value: &str) -> Result<AuditAction, DomainError> {
         "enrollment_confirmed" => Ok(AuditAction::EnrollmentConfirmed),
         "invited" => Ok(AuditAction::Invited),
         "recovered" => Ok(AuditAction::Recovered),
+        "restore_enrollment_granted" => Ok(AuditAction::RestoreEnrollmentGranted),
+        "maintenance_enrollment_completed" => Ok(AuditAction::MaintenanceEnrollmentCompleted),
         "published" => Ok(AuditAction::Published),
         "scheduled_cancelled" => Ok(AuditAction::ScheduledCancelled),
         "foundation_seeded" => Ok(AuditAction::FoundationSeeded),

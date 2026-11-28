@@ -353,7 +353,7 @@ async fn foundation_tasks_work_without_optional_enhancements() {
         post(
             &format!("/console/versions/{baseline}/rollback"),
             &author_token,
-            format!("csrf_token={CSRF}&subject=setting%3Aupload_max_mb"),
+            format!("csrf_token={CSRF}&subject=setting%3Aupload_max_mb&operation=019a53a0-0000-7000-8000-000000000046"),
             false,
             ORIGIN,
         ),

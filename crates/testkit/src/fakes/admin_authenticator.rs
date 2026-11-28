@@ -21,6 +21,7 @@ use kernel::{
 };
 use std::{fmt, sync::Mutex};
 use time::OffsetDateTime;
+mod browser;
 
 #[derive(Default)]
 struct Fixtures {
@@ -43,6 +44,7 @@ impl Fixtures {
 
 pub struct FakeAdminAuthenticator {
     fixtures: Mutex<Fixtures>,
+    browser: Option<browser::BrowserPasskeys>,
 }
 impl fmt::Debug for FakeAdminAuthenticator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,7 +72,17 @@ impl FakeAdminAuthenticator {
     pub fn controlled_fixture() -> Self {
         Self {
             fixtures: Mutex::new(Fixtures::default()),
+            browser: None,
         }
+    }
+    /// Executable mode: only browser protocol messages reach passkey verification.
+    /// # Errors
+    /// Returns an error if the configured relying party is invalid.
+    pub fn browser_fixture(rp: &str, origin: &str) -> Result<Self, DomainError> {
+        Ok(Self {
+            browser: Some(browser::BrowserPasskeys::new(rp, origin)?),
+            ..Self::controlled_fixture()
+        })
     }
     #[must_use]
     pub fn passkey_credentials(&self) -> Vec<SecretBytes> {
@@ -102,7 +114,7 @@ impl FakeAdminAuthenticator {
             .ok_or_else(denied)
     }
     /// # Errors
-    /// No proof is invented for unknown envelopes or instants outside the fixed vector.
+    /// Only registered envelopes at the exact controlled enrollment/sign-in instants work.
     /// # Panics
     /// Panics if the fixture mutex is poisoned.
     pub fn totp_fixture(
@@ -111,24 +123,44 @@ impl FakeAdminAuthenticator {
         now: OffsetDateTime,
     ) -> Result<(SecretBytes, u64), DomainError> {
         let fixtures = self.fixtures.lock().expect("fixture mutex poisoned");
-        if fixtures
+        if !fixtures
             .totps
             .iter()
             .any(|(_, enrollment)| &enrollment.envelope == envelope)
-            && now == time::macros::datetime!(2026-01-01 00:00 UTC)
         {
-            Ok((
-                bytes("654321"),
-                u64::try_from(now.unix_timestamp() / 30).map_err(|_| denied())?,
-            ))
-        } else {
-            Err(denied())
+            return Err(denied());
         }
+        let code = if now == time::macros::datetime!(2026-01-01 00:00 UTC) {
+            "654321"
+        } else if now == time::macros::datetime!(2026-01-01 00:00:30 UTC) {
+            "654322"
+        } else {
+            return Err(denied());
+        };
+        Ok((
+            bytes(code),
+            u64::try_from(now.unix_timestamp() / 30).map_err(|_| denied())?,
+        ))
     }
 }
 
 #[async_trait::async_trait]
 impl AdminAuthenticator for FakeAdminAuthenticator {
+    async fn network_origin_digest(
+        &self,
+        peer: std::net::IpAddr,
+    ) -> Result<BindingDigest, DomainError> {
+        match peer.to_canonical() {
+            std::net::IpAddr::V4(ip) if ip.octets() == [127, 0, 0, 1] => {
+                Ok(BindingDigest::new([201; 32]))
+            }
+            std::net::IpAddr::V4(ip) if ip.octets() == [127, 0, 0, 2] => {
+                Ok(BindingDigest::new([202; 32]))
+            }
+            std::net::IpAddr::V6(ip) if ip.is_loopback() => Ok(BindingDigest::new([203; 32])),
+            _ => Err(exhausted()),
+        }
+    }
     async fn identity_digest(&self, phone: SecretBytes) -> Result<IdentityDigest, DomainError> {
         match phone.expose() {
             b"+989120000001" => Ok(IdentityDigest::new([1; 32])),
@@ -220,6 +252,9 @@ impl AdminAuthenticator for FakeAdminAuthenticator {
             .ok_or_else(denied)
     }
     async fn begin_passkey(&self, request: PasskeyStart) -> Result<PasskeyChallenge, DomainError> {
+        if let Some(browser) = &self.browser {
+            return browser.begin(request);
+        }
         if request.rp_id != "console.example.test"
             || request.origin != "https://console.example.test"
             || request.context.binding.stage != AuthStage::Passkey
@@ -239,6 +274,9 @@ impl AdminAuthenticator for FakeAdminAuthenticator {
         Ok(result)
     }
     async fn finish_passkey(&self, request: PasskeyFinish) -> Result<VerifiedPasskey, DomainError> {
+        if let Some(browser) = &self.browser {
+            return browser.finish(&request);
+        }
         if !valid_context(&request.request.context, request.now) {
             return Err(denied());
         }

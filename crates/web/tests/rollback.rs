@@ -230,7 +230,7 @@ async fn rollback_and_publication_detail_keep_history_attributed() {
                 .header("content-type", "application/x-www-form-urlencoded")
                 .extension(web::security::CsrfContext::new(CSRF))
                 .body(axum::body::Body::from(format!(
-                    "csrf_token={CSRF}&subject=setting%3Aupload_max_mb"
+                    "csrf_token={CSRF}&subject=setting%3Aupload_max_mb&operation=019a53a0-0000-7000-8000-000000000046"
                 )))
                 .unwrap(),
         )

@@ -98,6 +98,13 @@ impl CapabilityGenerator {
         )))
     }
 
+    /// Domain-separated network abuse-limit identity; source ports are deliberately absent.
+    #[must_use]
+    pub fn network_origin_digest(&self, peer: std::net::IpAddr) -> BindingDigest {
+        let encoded = peer.to_canonical().to_string();
+        BindingDigest::new(self.digest(b"network-origin-v1", &[encoded.as_bytes()]))
+    }
+
     fn digest(&self, label: &[u8], values: &[&[u8]]) -> [u8; 32] {
         let mut inner = Vec::new();
         inner.extend_from_slice(label);

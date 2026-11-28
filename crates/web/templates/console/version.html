@@ -6,6 +6,7 @@
 <dl data-version-id="{{ version_id }}" data-subject="{{ subject }}"><dt>{{ "version-label"|fluent(lang) }}</dt><dd><code dir="ltr">{{ version_id }}</code></dd><dt>{{ "audit-subject-label"|fluent(lang) }}</dt><dd><code dir="ltr">{{ subject }}</code></dd></dl>
 <form method="post" action="{{ rollback_action }}" data-rollback-version-id="{{ version_id }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="operation" value="{{ operation }}">
   <input type="hidden" name="subject" value="{{ subject }}">
   <button type="submit">{{ rollback_label }}</button>
 </form>

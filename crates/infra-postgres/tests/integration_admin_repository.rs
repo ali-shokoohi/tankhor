@@ -17,6 +17,146 @@ struct Harness {
     audit: PostgresAuditRepository,
 }
 
+// Insert an ordinary, committed application disposition via the restricted role.
+async fn issued(h: &PostgresUnitOfWork) -> admin::ports::admin_repository::RestoreClaim {
+    use admin::{
+        domain::{
+            admin_state::{AdminState, Eligibility, SecurityEpoch},
+            audit::{
+                Actor, AuditAction, AuditEntry, AuditInput, AuditMetadata, ReasonCode, Subject,
+            },
+        },
+        ports::{
+            admin_repository::{AdminRepository, IdentityDigest, RestoreClaim},
+            audit_repository::AuditRepository,
+        },
+    };
+    let target = "019a53a0-0000-7000-8000-000000000091".parse().unwrap();
+    let event = "019a53a0-0000-7000-8000-000000000092".parse().unwrap();
+    let now = time::OffsetDateTime::UNIX_EPOCH;
+    let c = RestoreClaim {
+        approval: [1; 16],
+        generation: [2; 16],
+        database: [3; 16],
+        consumption: [4; 16],
+        target,
+        identity: [5; 32],
+        digest: [6; 32],
+        coordinator: "019a53a0-0000-7000-8000-000000000093".parse().unwrap(),
+        issued_at: now,
+        expires_at: now + time::Duration::MINUTE,
+    };
+    let r = PostgresAdminRepository::new(h.clone());
+    let mut tx = h.begin(TransactionMode::ReadWrite).await.unwrap();
+    r.invite(
+        &mut tx,
+        AdminState::new(target, Eligibility::Deactivated, SecurityEpoch::new(7)),
+        IdentityDigest::new([8; 32]),
+    )
+    .await
+    .unwrap();
+    assert!(r.reserve_restore(&mut tx, &c, event).await.unwrap());
+    PostgresAuditRepository::new(h.clone())
+        .append(
+            &mut tx,
+            AuditEntry::try_from(AuditInput {
+                id: event,
+                event_key: event,
+                actor: Some(Actor::RecoveryCoordinator(c.coordinator)),
+                action: Some(AuditAction::RestoreEnrollmentGranted),
+                subject: Some(Subject::Admin(target)),
+                occurred_at: Some(now),
+                reason: Some(ReasonCode::AdminRecovery),
+                metadata: AuditMetadata::None,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    h.commit(tx).await.unwrap();
+    c
+}
+
+#[sqlx::test(migrations = false)]
+async fn legacy_grant_is_identifiable_but_cannot_be_spent(
+    pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    use admin::ports::admin_repository::AdminRepository;
+    let db = FixtureDatabase::connect(pool, opts).await.unwrap();
+    infra_postgres::MIGRATOR
+        .run_to(12, db.admin_pool())
+        .await
+        .unwrap();
+    let h = PostgresUnitOfWork::new(db.connect_runtime_pool(4).await.unwrap());
+    let c = issued(&h).await;
+    infra_postgres::MIGRATOR.run(db.admin_pool()).await.unwrap();
+    let epoch: Option<String> = sqlx::query_scalar(
+        "SELECT issuance_epoch::text FROM restore_enrollment_grants WHERE approval_id=$1",
+    )
+    .bind(uuid::Uuid::from_bytes(c.approval))
+    .fetch_one(h.pool())
+    .await
+    .unwrap();
+    assert!(epoch.is_none());
+    let r = PostgresAdminRepository::new(h.clone());
+    let mut tx = h.begin(TransactionMode::ReadWrite).await.unwrap();
+    assert!(r.matches_restore(&mut tx, &c).await.unwrap());
+    assert!(
+        r.live_restore_grant(&mut tx, c.approval, c.target, c.issued_at)
+            .await
+            .is_err()
+    );
+    assert!(
+        r.consume_restore_grant(&mut tx, c.approval, c.target, c.issued_at)
+            .await
+            .is_err()
+    );
+    h.rollback(tx).await.unwrap();
+    h.close().await;
+    db.close().await;
+}
+
+#[sqlx::test(migrator = "infra_postgres::MIGRATOR")]
+async fn rolled_back_spend_is_recoverable_and_racing_commits_are_exclusive(
+    pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    use admin::ports::admin_repository::AdminRepository;
+    let db = FixtureDatabase::connect(pool, opts).await.unwrap();
+    let h = PostgresUnitOfWork::new(db.connect_runtime_pool(4).await.unwrap());
+    let c = issued(&h).await;
+    let r = PostgresAdminRepository::new(h.clone());
+    let mut tx = h.begin(TransactionMode::ReadWrite).await.unwrap();
+    r.consume_restore_grant(&mut tx, c.approval, c.target, c.issued_at)
+        .await
+        .unwrap();
+    h.rollback(tx).await.unwrap();
+    let barrier = tokio::sync::Barrier::new(2);
+    let attempt = || async {
+        let mut tx = h.begin(TransactionMode::ReadWrite).await.unwrap();
+        barrier.wait().await;
+        let ok = r
+            .consume_restore_grant(&mut tx, c.approval, c.target, c.issued_at)
+            .await
+            .is_ok();
+        h.commit(tx).await.unwrap();
+        ok
+    };
+    let (a, b) = tokio::join!(attempt(), attempt());
+    assert_ne!(a, b);
+    let mut tx = h.begin(TransactionMode::ReadWrite).await.unwrap();
+    assert!(r.matches_restore(&mut tx, &c).await.unwrap());
+    assert!(
+        r.live_restore_grant(&mut tx, c.approval, c.target, c.issued_at)
+            .await
+            .is_err()
+    );
+    h.rollback(tx).await.unwrap();
+    h.close().await;
+    db.close().await;
+}
+
 #[async_trait::async_trait]
 impl AdminRepositoryContractHarness for Harness {
     type Uow = PostgresUnitOfWork;

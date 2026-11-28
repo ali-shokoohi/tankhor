@@ -252,6 +252,7 @@ async fn get_setting(
     headers: HeaderMap,
     csrf_ext: Option<Extension<CsrfContext>>,
     Query(query): Query<LocaleQuery>,
+    axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Response {
     let locale =
         crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
@@ -279,6 +280,14 @@ async fn get_setting(
                 SettingValue::Formats(formats) => format_options_from_set(*formats),
                 SettingValue::Number(_) | SettingValue::Boolean(_) => default_format_options(),
             };
+            let carried = crate::preferences::CarriedFormState::from_form_body(
+                raw.as_deref().unwrap_or_default().as_bytes(),
+            );
+            let formats = carried
+                .all("formats")
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
             let html = render_setting_detail(
                 &state.catalog,
                 locale,
@@ -286,15 +295,19 @@ async fn get_setting(
                 &summary,
                 csrf,
                 DraftFormPreserve {
-                    change_id: None,
-                    expected_head: None,
-                    proposed_value: initial_proposed,
-                    format_options: initial_formats,
+                    change_id: carried.get("change").map(str::to_owned),
+                    expected_head: carried.get("expected_head").map(str::to_owned),
+                    proposed_value: carried.get("value").map_or(initial_proposed, str::to_owned),
+                    format_options: if formats.is_empty() && carried.get("time_zone").is_none() {
+                        initial_formats
+                    } else {
+                        format_options_from_strings(&formats, None)
+                    },
                     value_error: None,
                     conflict_error: None,
-                    local_date: String::new(),
-                    local_time: String::new(),
-                    time_zone: String::new(),
+                    local_date: carried.get("local_date").unwrap_or_default().to_owned(),
+                    local_time: carried.get("local_time").unwrap_or_default().to_owned(),
+                    time_zone: carried.get("time_zone").unwrap_or_default().to_owned(),
                     schedule_error: None,
                 },
             );

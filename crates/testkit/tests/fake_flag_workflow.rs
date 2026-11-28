@@ -555,6 +555,7 @@ async fn flag_changes_use_versioned_review_and_history() {
     let draft = harness
         .rollback()
         .execute(RollbackInput {
+            operation: "019a53a0-0000-7000-8000-000000000046".parse().unwrap(),
             actor: fixture::digest(),
             subject: format!("flag:{}", KEY.as_str()),
             historical_version: change::id::<VersionId>(2).to_string(),

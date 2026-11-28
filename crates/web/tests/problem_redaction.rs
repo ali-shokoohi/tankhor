@@ -13,7 +13,7 @@ use axum::{
     routing::get,
 };
 use kernel::error::{DomainError, ErrorCode};
-use testkit::fakes::audit_repository::FakeAuditRepository;
+use testkit::fakes::unit_of_work::FakeUnitOfWork;
 use tower::ServiceExt;
 use web::{
     api::problem::{PROBLEM_CONTENT_TYPE, ProblemDetails, ProblemResponse},
@@ -95,12 +95,10 @@ async fn problem_responses_never_echo_secret_canaries() {
         assert_clean("mapped problem", &text(response).await);
     }
 
-    // HTML: a failed audit append must roll the request back, never report success,
-    // and never echo the submitted secrets.
-    let audit = Arc::new(FakeAuditRepository::new(fixture.store.clone()));
+    // The receipt confirms committed intake. Storage failure is retryable, not
+    // an identity decision; the issuance audit is checked at the worker boundary.
     let mut services = fixture.services.clone();
-    services.audit = audit.clone();
-    audit.fail_next_append();
+    services.uow = Arc::new(FakeUnitOfWork::unavailable(fixture.store.clone()));
     let browser = {
         use admin::ports::admin_authenticator::{AdminAuthenticator, TokenPurpose};
         let token = fixture
@@ -134,11 +132,7 @@ async fn problem_responses_never_echo_secret_canaries() {
         .extensions_mut()
         .insert(CsrfContext::new(support::CSRF));
     let response = app.oneshot(request).await.unwrap();
-    assert!(
-        response.status().is_client_error() || response.status().is_server_error(),
-        "audit failure must not look successful: {}",
-        response.status()
-    );
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!response.headers().contains_key(header::LOCATION));
     assert!(!response.headers().contains_key(header::SET_COOKIE));
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
@@ -146,6 +140,7 @@ async fn problem_responses_never_echo_secret_canaries() {
     let committed = fixture.store.try_read_committed().unwrap();
     assert!(committed.admin_otps.is_empty());
     assert!(committed.audit_entries.is_empty());
+    assert!(committed.otp_intents.is_empty());
 }
 
 async fn seed_active_admin(fixture: &support::Fixture) {

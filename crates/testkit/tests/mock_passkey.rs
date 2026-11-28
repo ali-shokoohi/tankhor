@@ -33,6 +33,67 @@ enum Outcome {
     Success,
 }
 
+#[tokio::test]
+async fn assertion_seals_storage_precision_without_rounding_authorization_time() {
+    use admin::application::passkey::{BeginPasskey, BeginPasskeyInput};
+    let now = fixture::now() + time::Duration::nanoseconds(789);
+    let mut clock = MockClock::new();
+    clock.expect_now().returning(move || Ok(now));
+    let mut ids = MockIdGenerator::new();
+    ids.expect_next_challenge_id()
+        .once()
+        .returning(|| Ok(fixture::start().context.challenge));
+    let store = StoreId::new();
+    let mut uow = MockUnitOfWork::new();
+    uow.expect_begin()
+        .once()
+        .returning(move |mode| Ok(TxHandle::new(store, mode, ())));
+    uow.expect_commit().once().returning(|_| Ok(()));
+    let mut admins = MockAdminRepository::new();
+    admins
+        .expect_get()
+        .once()
+        .returning(|_, _| Ok(Some(fixture::admin())));
+    let mut creds = MockAdminCredentialRepository::new();
+    creds
+        .expect_lock()
+        .once()
+        .returning(|_, _| Ok(Some(fixture::credential())));
+    let mut sessions = MockSessionStore::new();
+    sessions
+        .expect_read_pending()
+        .once()
+        .returning(move |_, check| {
+            assert_eq!(check.now, now);
+            fixture::pending(AuthStage::PrimaryVerified).view(&check, &fixture::admin())
+        });
+    let mut crypto = MockAdminAuthenticator::new();
+    crypto.expect_begin_passkey().once().returning(|request| {
+        assert_eq!(request.context.created_at, fixture::now());
+        Err(DomainError::unauthorised(ErrorCode::AuthenticationRequired))
+    });
+    let policy = fixture::policy();
+    let result = BeginPasskey {
+        uow: &uow,
+        admins: &admins,
+        credentials: &creds,
+        sessions: &sessions,
+        authenticator: &crypto,
+        clock: &clock,
+        ids: &ids,
+        policy: &policy,
+    }
+    .execute(BeginPasskeyInput {
+        proof: fixture::check(AuthStage::PrimaryVerified),
+        credential: fixture::credential_id(),
+    })
+    .await;
+    assert_eq!(
+        result.unwrap_err().code(),
+        ErrorCode::AuthenticationRequired
+    );
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one exact cross-port finalization sequence with independent failure injections"

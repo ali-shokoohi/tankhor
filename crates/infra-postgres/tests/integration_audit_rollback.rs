@@ -16,6 +16,56 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use testkit::fixtures::database::FixtureDatabase;
 
 #[sqlx::test(migrator = "infra_postgres::MIGRATOR")]
+async fn rollback_can_create_a_second_reviewed_change_for_the_same_setting(
+    pool: PgPoolOptions,
+    options: PgConnectOptions,
+) {
+    let fixture =
+        RealSettingsFixture::connect(FixtureDatabase::connect(pool, options).await.unwrap()).await;
+    fixture.seed_authenticated_admins().await;
+    fixture.seed_foundation(100).await.unwrap();
+    let baseline: uuid::Uuid =
+        sqlx::query_scalar("SELECT current_version_id FROM settings WHERE key='upload_max_mb'")
+            .fetch_one(fixture.services.uow.pool())
+            .await
+            .unwrap();
+    // Keep the original draft/revision in storage when the live pointer advances,
+    // unlike the direct live-version-only fixture in the audit atomicity test.
+    let original = fixture
+        .save_draft(creator_session(), None, None, ChangeValue::Number(16))
+        .await
+        .unwrap();
+    fixture
+        .publish_setting_value(SettingKey::UploadMaxMb, SettingValue::Number(16), 200)
+        .await;
+    let s = &fixture.services;
+    let result = Rollback {
+        uow: &s.uow,
+        sessions: &s.sessions,
+        admins: &s.admins,
+        settings: &s.settings,
+        flags: &s.flags,
+        changes: &s.changes,
+        audit: &s.audit,
+        clock: &s.clock,
+        ids: &s.ids,
+    }
+    .execute(RollbackInput {
+        operation: "019a53a0-0000-7000-8000-000000000046".parse().unwrap(),
+        actor: creator_session(),
+        subject: "setting:upload_max_mb".into(),
+        historical_version: baseline.to_string(),
+    })
+    .await;
+    let rollback =
+        result.expect("rollback must create a distinct draft while retaining the original change");
+    assert_ne!(original.id(), rollback.id());
+    assert_eq!(rollback.current().unwrap().value(), ChangeValue::Number(15));
+    assert_eq!(fixture.change_draft_count().await, 2);
+    fixture.close().await;
+}
+
+#[sqlx::test(migrator = "infra_postgres::MIGRATOR")]
 async fn audit_rollback_matches_committed_action(
     admin_pool_options: PgPoolOptions,
     admin_options: PgConnectOptions,
@@ -48,6 +98,7 @@ async fn audit_rollback_matches_committed_action(
         ids: &fixture.services.ids,
     };
     let input = RollbackInput {
+        operation: "019a53a0-0000-7000-8000-000000000046".parse().unwrap(),
         actor: creator_session(),
         subject: format!("setting:{}", SettingKey::UploadMaxMb.as_str()),
         historical_version: historical.to_string(),

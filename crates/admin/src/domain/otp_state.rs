@@ -97,6 +97,11 @@ impl TryFrom<OtpInput> for OtpState {
 }
 
 impl OtpState {
+    #[must_use]
+    pub const fn is_pending(&self) -> bool {
+        matches!(self.status, Status::Pending)
+    }
+
     /// Server-only keyed verifier material; never a client response value.
     #[must_use]
     pub const fn digest(&self) -> &OtpDigest {

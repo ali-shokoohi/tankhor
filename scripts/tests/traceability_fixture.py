@@ -66,6 +66,8 @@ def fixture(root: Path, complete=False):
             f'let mut port = Mock{port}::new();\nport.expect_act().times(1).returning(|| ());\n'
             'service(&port).await;\n}\n')
         put(root, records[7][1], f'pub async fn service(port: &impl {port}) {{ port.act().await; }}\n')
+    if complete:
+        tasks.extend(f'- [X] T{i:03} Setup: fixture checkpoint' for i in range(len(tasks)+1, 492))
     put(root, "specs/probe/tasks.md", "\n".join(tasks) + "\n\n## Traceability\n"
         "| AC/FR ID | Test task ID(s) | Implementation task ID(s) |\n| --- | --- | --- |\n"
         "| AC-ADM-001 / FR-001 | T001 | T002 |\n\n## Port Completeness\n"

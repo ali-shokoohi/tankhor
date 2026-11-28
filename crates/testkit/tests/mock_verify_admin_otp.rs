@@ -1,6 +1,6 @@
 //! T154: FR-002, FR-CON-02, AC-ADM-002.
 use admin::{
-    application::verify_admin_otp::{VerifyAdminOtp, VerifyOtp},
+    application::verify_admin_otp::{BrowserVerifyOtp, VerifyAdminOtp, VerifyOtp},
     domain::{
         admin_state::{AdminState, Eligibility, SecurityEpoch},
         auth_state::{AuthPurpose, BindingDigest},
@@ -27,11 +27,20 @@ use time::{Duration, OffsetDateTime};
 mod otp_policy;
 
 #[tokio::test]
+async fn invalid_primary_proof_never_issues_session() {
+    verify_negative_paths(false).await;
+}
+
+#[tokio::test]
+async fn browser_primary_verification_resolves_only_exact_pending_binding() {
+    verify_negative_paths(true).await;
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "exact negative-path port order and zero access-state writes"
 )]
-async fn invalid_primary_proof_never_issues_session() {
+async fn verify_negative_paths(browser_form: bool) {
     for expired in [false, true] {
         let now = OffsetDateTime::UNIX_EPOCH;
         let target = "019a53a0-0000-7000-8000-000000000001".parse().unwrap();
@@ -121,6 +130,15 @@ async fn invalid_primary_proof_never_issues_session() {
                 })
             });
         let mut otps = MockOtpChallengeRepository::new();
+        otps.expect_find_pending_by_binding()
+            .times(usize::from(browser_form))
+            .returning(move |_, binding| {
+                assert_eq!(binding.target, target);
+                assert_eq!(binding.browser, BindingDigest::new([7; 32]));
+                assert_eq!(binding.purpose, AuthPurpose::SignIn);
+                assert_eq!(binding.epoch, SecurityEpoch::new(0));
+                Ok(Some(challenge))
+            });
         otps.expect_lock()
             .times(if expired { 1 } else { 2 })
             .returning(move |_, _| Ok(Some(state.clone())));
@@ -150,7 +168,17 @@ async fn invalid_primary_proof_never_issues_session() {
             ids: &ids,
             policy: &otp_policy::policy(),
         };
-        assert!(
+        let result = if browser_form {
+            service
+                .execute_browser(BrowserVerifyOtp {
+                    phone: SecretBytes::new(b"09120000001".to_vec()),
+                    code: SecretBytes::new(b"000000".to_vec()),
+                    browser: BindingDigest::new([7; 32]),
+                    origin: BindingDigest::new([8; 32]),
+                    purpose: AuthPurpose::SignIn,
+                })
+                .await
+        } else {
             service
                 .execute(VerifyOtp {
                     phone: SecretBytes::new(b"09120000001".to_vec()),
@@ -158,11 +186,11 @@ async fn invalid_primary_proof_never_issues_session() {
                     code: SecretBytes::new(b"000000".to_vec()),
                     browser: BindingDigest::new([7; 32]),
                     origin: BindingDigest::new([8; 32]),
-                    purpose: AuthPurpose::SignIn
+                    purpose: AuthPurpose::SignIn,
                 })
                 .await
-                .is_err()
-        );
+        };
+        assert!(result.is_err());
         if !expired {
             assert!(events.lock().unwrap().ends_with(&["failure", "commit"]));
         }

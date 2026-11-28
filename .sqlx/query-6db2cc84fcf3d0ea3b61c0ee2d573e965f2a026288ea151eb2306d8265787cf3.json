@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO admin_otp_provider_attempts(challenge_id,provider,started_at,expires_at)\n            SELECT c.id,$2,$3,c.expires_at FROM admin_otp_challenges c WHERE c.id=$1 AND c.issued_at <= $3 AND c.expires_at > $3\n            AND c.consumed_at IS NULL AND c.revoked_at IS NULL AND c.superseded_at IS NULL\n            AND ($2='primary' OR EXISTS(SELECT 1 FROM admin_otp_provider_attempts a WHERE a.challenge_id=c.id AND a.provider='primary' AND a.outcome IN ('unknown','unavailable'))) FOR UPDATE OF c\n            ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6db2cc84fcf3d0ea3b61c0ee2d573e965f2a026288ea151eb2306d8265787cf3"
+}

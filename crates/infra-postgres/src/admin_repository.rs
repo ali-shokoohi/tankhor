@@ -5,7 +5,7 @@ use admin::domain::admin_state::{
     Invalidation, SecurityEpoch,
 };
 use admin::ports::admin_repository::{
-    AdminListQuery, AdminPage, AdminRepository, AuthorizeEnrollment, IdentityDigest,
+    AdminListQuery, AdminPage, AdminRepository, AuthorizeEnrollment, IdentityDigest, RestoreClaim,
 };
 use kernel::error::{DomainError, ErrorCode};
 use kernel::ids::AdminId;
@@ -21,6 +21,17 @@ pub struct PostgresAdminRepository {
     uow: PostgresUnitOfWork,
 }
 
+struct LiveGrant {
+    restore_generation: Uuid,
+    database_instance: Uuid,
+    registry_consumption_id: Uuid,
+    statement_digest: Vec<u8>,
+    identity_binding: Vec<u8>,
+    coordinator_id: Uuid,
+    issued_at: OffsetDateTime,
+    expires_at: OffsetDateTime,
+}
+
 impl PostgresAdminRepository {
     #[must_use]
     pub const fn new(uow: PostgresUnitOfWork) -> Self {
@@ -30,6 +41,94 @@ impl PostgresAdminRepository {
 
 #[async_trait::async_trait]
 impl AdminRepository for PostgresAdminRepository {
+    async fn reserve_restore(
+        &self,
+        tx: &mut TxHandle,
+        c: &admin::ports::admin_repository::RestoreClaim,
+        event: kernel::ids::AuditId,
+    ) -> Result<bool, DomainError> {
+        let conn = self.uow.writable_connection(tx)?;
+        let id = Uuid::from_bytes(c.approval);
+        let inserted=sqlx::query("INSERT INTO restore_apply_dispositions(approval_id,restore_generation,database_instance,target_id,statement_digest,identity_binding,coordinator_id,registry_consumption_id,audit_event_id) SELECT $1,$2,$3,id,$5,$6,$7,$8,$9 FROM admins WHERE id=$4 AND eligibility='deactivated' ON CONFLICT(approval_id) DO NOTHING")
+            .bind(id).bind(Uuid::from_bytes(c.generation)).bind(Uuid::from_bytes(c.database)).bind(c.target.as_uuid()).bind(c.digest.as_slice()).bind(c.identity.as_slice()).bind(c.coordinator.as_uuid()).bind(Uuid::from_bytes(c.consumption)).bind(event.as_uuid()).execute(&mut *conn).await.map_err(|e|map_sql(&e))?.rows_affected();
+        if inserted == 0 {
+            return if self.matches_restore(tx, c).await? {
+                Ok(false)
+            } else {
+                Err(stale())
+            };
+        }
+        sqlx::query("INSERT INTO restore_enrollment_grants(approval_id,target_id,issued_at,expires_at) VALUES($1,$2,$3,$4)").bind(id).bind(c.target.as_uuid()).bind(c.issued_at).bind(c.expires_at).execute(conn).await.map_err(|e|map_sql(&e))?;
+        Ok(true)
+    }
+    async fn matches_restore(
+        &self,
+        tx: &mut TxHandle,
+        c: &admin::ports::admin_repository::RestoreClaim,
+    ) -> Result<bool, DomainError> {
+        let same=sqlx::query_scalar::<_,bool>("SELECT d.restore_generation=$2 AND d.database_instance=$3 AND d.target_id=$4 AND d.statement_digest=$5 AND d.identity_binding=$6 AND d.coordinator_id=$7 AND d.registry_consumption_id=$8 AND g.issued_at=$9 AND g.expires_at=$10 FROM restore_apply_dispositions d JOIN restore_enrollment_grants g USING(approval_id,target_id) WHERE d.approval_id=$1")
+            .bind(Uuid::from_bytes(c.approval)).bind(Uuid::from_bytes(c.generation)).bind(Uuid::from_bytes(c.database)).bind(c.target.as_uuid()).bind(c.digest.as_slice()).bind(c.identity.as_slice()).bind(c.coordinator.as_uuid()).bind(Uuid::from_bytes(c.consumption)).bind(c.issued_at).bind(c.expires_at).fetch_optional(self.uow.readable_connection(tx)?).await.map_err(|e|map_sql(&e))?;
+        match same {
+            None => Ok(false),
+            Some(true) => Ok(true),
+            Some(false) => Err(DomainError::conflict(ErrorCode::IdempotencyConflict)),
+        }
+    }
+    async fn live_restore_grant(
+        &self,
+        tx: &mut TxHandle,
+        approval: [u8; 16],
+        target: AdminId,
+        now: OffsetDateTime,
+    ) -> Result<RestoreClaim, DomainError> {
+        // Keep the same lock order as issuance. Re-read the grant after obtaining
+        // the target lock, so an eligibility or epoch change cannot race a spend.
+        tx.require_writable()?;
+        let locked = self.lock(tx, vec![target]).await?;
+        let [admin] = locked.as_slice() else {
+            return Err(stale());
+        };
+        if admin.eligibility() != Eligibility::Deactivated {
+            return Err(stale());
+        }
+        let row = sqlx::query_as!(LiveGrant,
+            "SELECT d.restore_generation,d.database_instance,d.registry_consumption_id,
+                    d.statement_digest,d.identity_binding,d.coordinator_id,g.issued_at,g.expires_at
+             FROM restore_enrollment_grants g JOIN restore_apply_dispositions d USING (approval_id,target_id)
+             WHERE g.approval_id=$1 AND g.target_id=$2 AND g.consumed_at IS NULL
+               AND g.issuance_epoch=$3::text::numeric AND g.issued_at <= $4 AND $4 < g.expires_at
+             FOR UPDATE OF g", Uuid::from_bytes(approval),target.as_uuid(),admin.epoch().value().to_string(),now)
+            .fetch_optional(self.uow.writable_connection(tx)?).await.map_err(|e| map_sql(&e))?.ok_or_else(stale)?;
+        Ok(RestoreClaim {
+            approval,
+            target,
+            generation: row.restore_generation.into_bytes(),
+            database: row.database_instance.into_bytes(),
+            consumption: row.registry_consumption_id.into_bytes(),
+            digest: row.statement_digest.try_into().map_err(|_| unavailable())?,
+            identity: row.identity_binding.try_into().map_err(|_| unavailable())?,
+            coordinator: row.coordinator_id.try_into().map_err(|_| unavailable())?,
+            issued_at: row.issued_at,
+            expires_at: row.expires_at,
+        })
+    }
+
+    async fn consume_restore_grant(
+        &self,
+        tx: &mut TxHandle,
+        approval: [u8; 16],
+        target: AdminId,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError> {
+        self.live_restore_grant(tx, approval, target, now).await?;
+        let count=sqlx::query("UPDATE restore_enrollment_grants SET consumed_at=$3
+            WHERE approval_id=$1 AND target_id=$2 AND consumed_at IS NULL AND issuance_epoch IS NOT NULL
+              AND issued_at <= $3 AND $3 < expires_at")
+            .bind(Uuid::from_bytes(approval)).bind(target.as_uuid()).bind(now)
+            .execute(self.uow.writable_connection(tx)?).await.map_err(|e|map_sql(&e))?.rows_affected();
+        if count == 1 { Ok(()) } else { Err(stale()) }
+    }
+
     async fn find_by_identity(
         &self,
         tx: &mut TxHandle,

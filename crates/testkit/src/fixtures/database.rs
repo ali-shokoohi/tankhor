@@ -322,9 +322,15 @@ impl ProvisionedDatabaseUrls {
 
         let admin_options = admin_url
             .parse::<PgConnectOptions>()
-            .map_err(|_| FixtureDatabaseError::ConnectionFailed)?
+            .map_err(|_| FixtureDatabaseError::ConnectionFailed)?;
+        if !matches!(admin_options.get_host(), "127.0.0.1" | "::1" | "localhost")
+            || admin_options.get_username() != "fixture_admin"
+            || admin_options.get_database() != Some("postgres")
+        {
+            return Err(FixtureDatabaseError::PrivilegeSeparationViolated);
+        }
+        let admin_options = admin_options
             .password(&admin_password)
-            .database("postgres")
             .disable_statement_logging();
 
         provision_roles(&admin_options, credential_dir)
@@ -380,6 +386,18 @@ impl ProvisionedDatabaseUrls {
     #[must_use]
     pub fn runtime_url(&self) -> &str {
         &self.runtime_url
+    }
+
+    /// Opens the fixture for this provisioned database, preserving its owner and runtime roles.
+    ///
+    /// # Errors
+    /// Returns a sanitized error if the fixture cannot be opened.
+    pub async fn connect_fixture(&self) -> Result<FixtureDatabase, FixtureDatabaseError> {
+        FixtureDatabase::connect(
+            PgPoolOptions::new(),
+            self.admin_options.clone().database(&self.database_name),
+        )
+        .await
     }
 
     /// Drops the isolated database after test completion.

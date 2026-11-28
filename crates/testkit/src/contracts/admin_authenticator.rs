@@ -59,6 +59,118 @@ fn bytes(text: &str) -> SecretBytes {
     SecretBytes::new(text.as_bytes().to_vec())
 }
 
+/// T474: queued recipients have no administrator ID yet. Their envelopes must
+/// authenticate the exact intake record, without doubling as ceremony state.
+/// # Panics
+/// Panics if the adapter accepts substitution of an intake envelope or its binding.
+pub async fn intake_recipient_contract<H: AdminAuthenticatorContractHarness>(h: &H) {
+    use admin::{
+        domain::{admin_state::EnrollmentPurpose, auth_state::AuthPurpose},
+        ports::admin_authenticator::OtpIntakeContext,
+    };
+    let port = h.authenticator();
+    let seed = context();
+    let phone = bytes("+989120000001");
+    let ctx = OtpIntakeContext {
+        work: seed.challenge,
+        identity: port.identity_digest(phone.clone()).await.unwrap(),
+        browser: seed.binding.browser.clone(),
+        purpose: AuthPurpose::Enrollment(EnrollmentPurpose::Addition),
+        created_at: seed.created_at,
+        expires_at: seed.expires_at,
+        predecessor: None,
+    };
+    let seal = ProtectionContext::OtpRecipient(ctx.clone());
+    for is_recipient in [true, false] {
+        let maintenance = |id| {
+            if is_recipient {
+                ProtectionContext::OtpRecipient(OtpIntakeContext {
+                    purpose: AuthPurpose::Maintenance(id),
+                    ..ctx.clone()
+                })
+            } else {
+                let mut ceremony = seed.clone();
+                ceremony.binding.purpose = AuthPurpose::Maintenance(id);
+                ProtectionContext::Ceremony(ceremony)
+            }
+        };
+        let envelope = port
+            .protect(maintenance([7; 16]), phone.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            port.unprotect(maintenance([7; 16]), envelope.clone())
+                .await
+                .unwrap(),
+            phone
+        );
+        assert!(
+            port.unprotect(maintenance([8; 16]), envelope)
+                .await
+                .is_err()
+        );
+    }
+    let envelope = port.protect(seal.clone(), phone.clone()).await.unwrap();
+    assert_ne!(envelope, phone);
+    assert_eq!(port.unprotect(seal, envelope.clone()).await.unwrap(), phone);
+    let other: ChallengeId = "019a53a0-0000-7000-8000-000000000099".parse().unwrap();
+    for changed in [
+        OtpIntakeContext {
+            work: other,
+            ..ctx.clone()
+        },
+        OtpIntakeContext {
+            identity: port.identity_digest(bytes("+989120000002")).await.unwrap(),
+            ..ctx.clone()
+        },
+        OtpIntakeContext {
+            browser: BindingDigest::new([55; 32]),
+            ..ctx.clone()
+        },
+        OtpIntakeContext {
+            purpose: AuthPurpose::SignIn,
+            ..ctx.clone()
+        },
+        OtpIntakeContext {
+            predecessor: Some(other),
+            ..ctx.clone()
+        },
+        OtpIntakeContext {
+            created_at: ctx.created_at + Duration::SECOND,
+            ..ctx.clone()
+        },
+        OtpIntakeContext {
+            expires_at: ctx.expires_at + Duration::SECOND,
+            ..ctx
+        },
+    ] {
+        assert!(
+            port.unprotect(ProtectionContext::OtpRecipient(changed), envelope.clone())
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        port.unprotect(ProtectionContext::Identity(seed.binding.target), envelope)
+            .await
+            .is_err()
+    );
+}
+
+/// T469: the network abuse-limit key is stable, opaque and independent of browser tokens.
+/// # Panics
+/// Panics if an adapter exposes the IP or conflates distinct network identities.
+pub async fn network_origin_contract<H: AdminAuthenticatorContractHarness>(h: &H) {
+    let port = h.authenticator();
+    let localhost = std::net::IpAddr::from([127, 0, 0, 1]);
+    let other = std::net::IpAddr::from([127, 0, 0, 2]);
+    let digest = port.network_origin_digest(localhost).await.unwrap();
+    assert_eq!(port.network_origin_digest(localhost).await.unwrap(), digest);
+    assert_ne!(port.network_origin_digest(other).await.unwrap(), digest);
+    assert_ne!(digest.as_bytes(), &[0; 32]);
+    assert!(!format!("{digest:?}").contains("127.0.0.1"));
+}
+
 /// # Panics
 /// Panics on accepted invalid/rebound proof, missing matched step or secret leakage.
 #[allow(clippy::too_many_lines)]

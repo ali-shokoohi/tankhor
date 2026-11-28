@@ -30,10 +30,22 @@ impl fmt::Debug for BindingDigest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AuthPurpose {
     SignIn,
     Enrollment(EnrollmentPurpose),
+    /// Restricted restore ceremony, scoped to exactly one immutable approval ID.
+    Maintenance([u8; 16]),
+}
+
+impl fmt::Debug for AuthPurpose {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SignIn => f.write_str("SignIn"),
+            Self::Enrollment(purpose) => f.debug_tuple("Enrollment").field(purpose).finish(),
+            Self::Maintenance(_) => f.write_str("Maintenance([REDACTED])"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +146,8 @@ impl AuthState {
     /// # Errors
     /// Refuses mismatched, terminal, expired or currently unauthorized proof state.
     /// The caller supplies authoritative current bindings, not client assertions.
+    /// For maintenance this checks the proof and administrator only. The repository
+    /// must also lock and validate the exact live grant in the same transaction.
     pub fn check(
         &self,
         binding: &AuthBinding,
@@ -154,7 +168,12 @@ impl AuthState {
             AuthPurpose::Enrollment(purpose) => {
                 admin.check_enrollment(binding.target, purpose, binding.epoch, now)
             }
-            AuthPurpose::SignIn => Err(denied()),
+            AuthPurpose::Maintenance(_)
+                if admin.eligibility() == super::admin_state::Eligibility::Deactivated =>
+            {
+                Ok(())
+            }
+            AuthPurpose::SignIn | AuthPurpose::Maintenance(_) => Err(denied()),
         }
     }
 

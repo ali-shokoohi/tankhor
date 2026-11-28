@@ -15,6 +15,77 @@ use crate::{
     security::CookieKind,
 };
 
+fn anonymous_navigation(
+    request: &Request<Body>,
+    cookies: crate::security::CookieSecurityPolicy,
+) -> Option<Response> {
+    use axum::http::Method;
+    let path = request.uri().path();
+    let headers = request.headers();
+    if !matches!(*request.method(), Method::GET | Method::HEAD)
+        || !super::auth::is_console_page(path)
+        || headers.contains_key("hx-request")
+        || headers
+            .get("sec-fetch-mode")
+            .is_some_and(|v| v != "navigate")
+        || headers
+            .get("sec-fetch-dest")
+            .is_some_and(|v| v != "document")
+        || super::auth::cookie(headers, CookieKind::AdminSession.cookie_name(cookies)).is_some()
+    {
+        return None;
+    }
+    let html = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .any(|media| {
+            let mut params = media.split(';').map(str::trim);
+            params
+                .next()
+                .is_some_and(|ty| ty.eq_ignore_ascii_case("text/html"))
+                && params.all(|p| {
+                    let Some((key, value)) = p.split_once('=') else {
+                        return false;
+                    };
+                    !key.trim().eq_ignore_ascii_case("q")
+                        || value
+                            .trim()
+                            .parse::<f32>()
+                            .is_ok_and(|q| q > 0.0 && q <= 1.0)
+                })
+        });
+    html.then(|| {
+        (
+            StatusCode::TEMPORARY_REDIRECT,
+            [
+                (
+                    header::LOCATION,
+                    format!(
+                        "/console/sign-in?return={}",
+                        super::auth::encode_query(path)
+                    ),
+                ),
+                (header::CACHE_CONTROL, "no-store".to_owned()),
+            ],
+        )
+            .into_response()
+    })
+}
+
+/// Negotiate only the anonymous document response. All other requests continue to their original guards.
+pub async fn console_navigation(
+    State(cookies): State<crate::security::CookieSecurityPolicy>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    if let Some(response) = anonymous_navigation(&request, cookies) {
+        return response;
+    }
+    next.run(request).await
+}
+
 /// Ports and cookie policy needed to recheck current administrator authority.
 #[derive(Clone)]
 pub struct AdminGuard {
@@ -35,6 +106,9 @@ pub async fn require_admin(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
+    if let Some(response) = anonymous_navigation(&request, guard.cookies) {
+        return response;
+    }
     let path = request.uri().path().to_owned();
     let is_api = path.starts_with("/api/");
     let token = super::auth::cookie(

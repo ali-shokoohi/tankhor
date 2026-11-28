@@ -30,6 +30,8 @@ pub enum ConfigError {
     PerGroupAdapterOverride { key: String },
     #[error("TANKHOR_ADAPTERS=fake is forbidden when TANKHOR_ENV=production")]
     ProductionRejectsFakeAdapters,
+    #[error("deployment restore gate is not open")]
+    RestoreGateClosed,
 }
 
 /// Validated application-wide mode and environment.
@@ -40,6 +42,33 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// A deployment-owned file outside the database controls *new* listeners and workers.
+    /// The operator must fence existing processes before starting a restore.
+    /// # Errors
+    /// Refuses startup on missing production configuration or an unreadable, malformed or closed gate.
+    pub(crate) fn check_restore_gate(self) -> Result<(), ConfigError> {
+        use std::{io::Read, path::PathBuf};
+        let Some(path) = std::env::var_os("TANKHOR_RESTORE_GATE").map(PathBuf::from) else {
+            return if self.environment == RuntimeEnvironment::Production {
+                Err(ConfigError::RestoreGateClosed)
+            } else {
+                Ok(())
+            };
+        };
+        if !path.is_absolute() || !path.is_file() {
+            return Err(ConfigError::RestoreGateClosed);
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(6).read_to_end(&mut bytes))
+            .map_err(|_| ConfigError::RestoreGateClosed)?;
+        if bytes == b"open\n" {
+            Ok(())
+        } else {
+            Err(ConfigError::RestoreGateClosed)
+        }
+    }
+
     /// Parses and validates configuration from process environment variables.
     ///
     /// # Errors

@@ -22,7 +22,7 @@ use kernel::{
     ports::{
         clock::MockClock,
         id_generator::MockIdGenerator,
-        unit_of_work::{MockUnitOfWork, StoreId, TransactionMode, TxHandle},
+        unit_of_work::{MockUnitOfWork, StoreId, TxHandle},
     },
 };
 use std::sync::{Arc, Mutex};
@@ -37,6 +37,7 @@ fn policy() -> SecurityPolicy {
         session_idle_ttl_seconds: Some(60),
         session_absolute_ttl_seconds: Some(300),
         otp_max_attempts: Some(3),
+        otp_intake_capacity: Some(16),
         subject_rate_limit: Some(RateLimitInput {
             max_attempts: Some(3),
             window_seconds: Some(300),
@@ -62,6 +63,75 @@ fn request() -> RequestOtp {
 }
 
 #[tokio::test]
+async fn durable_intake_does_not_consult_protected_eligibility() {
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let store = StoreId::new();
+    let mut clock = MockClock::new();
+    clock.expect_now().returning(move || Ok(now));
+    let mut crypto = MockAdminAuthenticator::new();
+    crypto
+        .expect_identity_digest()
+        .returning(|_| Ok(IdentityDigest::new([1; 32])));
+    let mut uow = MockUnitOfWork::new();
+    uow.expect_begin()
+        .returning(move |mode| Ok(TxHandle::new(store, mode, ())));
+    uow.expect_commit().times(1).returning(|_| Ok(()));
+    let mut rates = MockRateLimitRepository::new();
+    rates
+        .expect_increment()
+        .times(2)
+        .returning(move |_, _, _, _| {
+            Ok(RateLimitStatus {
+                count: 1,
+                started_at: now,
+                expires_at: now + Duration::minutes(5),
+                blocked_until: None,
+                allowed: true,
+            })
+        });
+    let mut admins = MockAdminRepository::new();
+    admins.expect_find_by_identity().never();
+    let mut ids = MockIdGenerator::new();
+    ids.expect_next_challenge_id()
+        .once()
+        .returning(|| Ok("019a53a0-0000-7000-8000-000000000030".parse().unwrap()));
+    crypto.expect_protect().once().returning(|context, phone| {
+        assert!(matches!(
+            context,
+            admin::ports::admin_authenticator::ProtectionContext::OtpRecipient(_)
+        ));
+        assert_eq!(phone.expose(), b"+989120000001");
+        Ok(SecretBytes::new(vec![44; 64]))
+    });
+    let mut otps = MockOtpChallengeRepository::new();
+    otps.expect_admit()
+        .once()
+        .returning(move |_, intent, capacity| {
+            assert_eq!(capacity.get(), 16);
+            assert_eq!(intent.context.browser, request().browser);
+            assert_eq!(intent.context.expires_at, now + Duration::MINUTE);
+            assert_eq!(intent.recipient_envelope.expose(), &[44; 64]);
+            Ok(admin::ports::otp_challenge_repository::Admission::Stored)
+        });
+    RequestAdminOtp {
+        uow: &uow,
+        admins: &admins,
+        rates: &rates,
+        otps: &otps,
+        audits: &MockAuditRepository::new(),
+        authenticator: &crypto,
+        clock: &clock,
+        ids: &ids,
+        primary: &MockSmsSender::new(),
+        secondary: &MockSmsSender::new(),
+        policy: &policy(),
+    }
+    .execute(request())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "one complete cross-port ordering scenario with exact call counts"
@@ -81,6 +151,25 @@ async fn sms_failover_reuses_challenge_and_expiry() {
         let mut clock = MockClock::new();
         clock.expect_now().returning(move || Ok(now));
         let mut crypto = MockAdminAuthenticator::new();
+        let context = admin::ports::admin_authenticator::OtpIntakeContext {
+            work: id,
+            identity: IdentityDigest::new([1; 32]),
+            browser: request().browser,
+            purpose: AuthPurpose::SignIn,
+            predecessor: None,
+            created_at: now,
+            expires_at: now + Duration::MINUTE,
+        };
+        let expected = context.clone();
+        crypto.expect_unprotect().once().returning(move |c, _| {
+            assert_eq!(
+                c,
+                admin::ports::admin_authenticator::ProtectionContext::OtpRecipient(
+                    expected.clone()
+                )
+            );
+            Ok(SecretBytes::new(b"+989120000001".to_vec()))
+        });
         crypto
             .expect_identity_digest()
             .times(1)
@@ -100,9 +189,7 @@ async fn sms_failover_reuses_challenge_and_expiry() {
                 })
             });
         let mut ids = MockIdGenerator::new();
-        ids.expect_next_challenge_id()
-            .times(1)
-            .returning(move || Ok(id));
+        ids.expect_next_challenge_id().never();
         ids.expect_next_audit_id()
             .times(2)
             .returning(|| Ok("019a53a0-0000-7000-8000-000000000040".parse().unwrap()));
@@ -117,7 +204,6 @@ async fn sms_failover_reuses_challenge_and_expiry() {
         let mut uow = MockUnitOfWork::new();
         let log = events.clone();
         uow.expect_begin().returning(move |mode| {
-            assert_eq!(mode, TransactionMode::ReadWrite);
             log.lock().unwrap().push("begin");
             Ok(TxHandle::new(store, mode, ()))
         });
@@ -129,27 +215,14 @@ async fn sms_failover_reuses_challenge_and_expiry() {
         });
         uow.expect_rollback().times(0);
         let mut rates = MockRateLimitRepository::new();
-        let log = events.clone();
-        rates
-            .expect_increment()
-            .times(2)
-            .returning(move |_, _, _, _| {
-                log.lock().unwrap().push("rate");
-                Ok(RateLimitStatus {
-                    count: 1,
-                    started_at: now,
-                    expires_at: now + Duration::minutes(5),
-                    blocked_until: None,
-                    allowed: true,
-                })
-            });
+        rates.expect_increment().never();
         let mut admins = MockAdminRepository::new();
         let log = events.clone();
         admins
             .expect_find_by_identity()
             .times(1)
             .returning(move |_, _| {
-                assert_eq!(&log.lock().unwrap()[..], &["begin", "rate", "rate"]);
+                assert_eq!(&log.lock().unwrap()[..], &["begin", "candidate"]);
                 log.lock().unwrap().push("eligible");
                 Ok(Some(AdminState::new(
                     target,
@@ -166,6 +239,20 @@ async fn sms_failover_reuses_challenge_and_expiry() {
             )])
         });
         let mut otps = MockOtpChallengeRepository::new();
+        let log = events.clone();
+        otps.expect_next_intent().once().returning(move |_, _| {
+            log.lock().unwrap().push("candidate");
+            Ok(Some(admin::ports::otp_challenge_repository::OtpIntent {
+                context: context.clone(),
+                recipient_envelope: SecretBytes::new(vec![44; 64]),
+            }))
+        });
+        otps.expect_take_live_intent()
+            .once()
+            .returning(move |_, work, _| {
+                assert_eq!(work, id);
+                Ok(true)
+            });
         let log = events.clone();
         otps.expect_issue()
             .times(1)
@@ -220,7 +307,7 @@ async fn sms_failover_reuses_challenge_and_expiry() {
             secondary: &secondary,
             policy: &policy(),
         }
-        .execute(request())
+        .process_one()
         .await
         .unwrap();
     }

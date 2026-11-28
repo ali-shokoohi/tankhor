@@ -94,10 +94,15 @@ try:
     addr = ready_line.split(" ", 1)[1].strip()
     base = f"http://{addr}"
 
-    def fetch(path: str):
-        req = urllib.request.Request(base + path, method="GET")
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    def fetch(path: str, document=False):
+        req = urllib.request.Request(base + path, method="GET", headers={"Accept":"text/html"} if document else {})
+        client = urllib.request.build_opener(NoRedirect()) if document else urllib.request.build_opener()
         try:
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
+            with client.open(req, timeout=3.0) as resp:
                 return {
                     "status": resp.status,
                     "headers": dict(resp.headers.items()),
@@ -118,9 +123,9 @@ try:
         "health": fetch("/api/v1/health"),
         "openapi": fetch("/api/v1/openapi.json"),
         "swagger": fetch("/api/docs/"),
-        "absent_settings": fetch("/console/settings"),
-        "absent_flags": fetch("/console/flags"),
-        "audit": fetch("/console/audit"),
+        "settings": fetch("/console/settings"),
+        "flags": fetch("/console/flags"),
+         "audit": fetch("/console/audit", document=True),
         "absent_api_settings": fetch("/api/v1/settings"),
     }
     print(json.dumps(results))
@@ -206,17 +211,23 @@ PY
     assert_eq!(report["openapi"]["status"], 200);
     assert_eq!(report["swagger"]["status"], 200);
 
-    // Undelivered management routes MUST remain unregistered (404), never placeholder stubs.
-    for absent_key in ["absent_settings", "absent_flags", "absent_api_settings"] {
-        assert_eq!(
-            report[absent_key]["status"], 404,
-            "undelivered route `{absent_key}` must return 404, not a placeholder handler"
-        );
+    // Non-document anonymous requests to delivered routes are refused, not redirected.
+    for key in ["settings", "flags"] {
+        assert_eq!(report[key]["status"], 401, "protected route `{key}`");
     }
+    assert_eq!(report["absent_api_settings"]["status"], 404);
 
     // T433 delivered the read-only audit console; anonymous callers are refused uncached.
-    assert_eq!(report["audit"]["status"], 401);
+    assert_eq!(report["audit"]["status"], 307);
+    assert_eq!(report["audit"]["body"], "");
     let audit_headers = report["audit"]["headers"].as_object().unwrap();
+    assert_eq!(
+        audit_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+            .and_then(|(_, v)| v.as_str()),
+        Some("/console/sign-in?return=%2Fconsole%2Faudit")
+    );
     let cache_control = audit_headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("cache-control"))

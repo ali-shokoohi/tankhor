@@ -10,11 +10,11 @@ use admin::{
         security_policy::{RateLimitInput, SecurityPolicy, SecurityPolicyInput},
     },
     ports::{
-        admin_authenticator::{IssuedOtp, MockAdminAuthenticator},
+        admin_authenticator::{IssuedOtp, MockAdminAuthenticator, OtpIntakeContext},
         admin_repository::{IdentityDigest, MockAdminRepository},
         audit_repository::MockAuditRepository,
-        otp_challenge_repository::{MockOtpChallengeRepository, SubmissionCategory},
-        rate_limit_repository::{MockRateLimitRepository, RateLimitStatus},
+        otp_challenge_repository::{MockOtpChallengeRepository, OtpIntent, SubmissionCategory},
+        rate_limit_repository::MockRateLimitRepository,
         sms_sender::MockSmsSender,
     },
 };
@@ -44,6 +44,7 @@ fn policy() -> SecurityPolicy {
         session_idle_ttl_seconds: Some(60),
         session_absolute_ttl_seconds: Some(300),
         otp_max_attempts: Some(3),
+        otp_intake_capacity: Some(16),
         subject_rate_limit: Some(RateLimitInput {
             max_attempts: Some(3),
             window_seconds: Some(300),
@@ -89,8 +90,14 @@ async fn mock_event() {
     let event_key = "019a53a0-0000-7000-8000-000000000041".parse().unwrap();
     let store = StoreId::new();
     let mut uow = MockUnitOfWork::new();
+    let mut modes = [
+        TransactionMode::ReadOnly,
+        TransactionMode::ReadWrite,
+        TransactionMode::ReadWrite,
+    ]
+    .into_iter();
     uow.expect_begin().times(3).returning(move |mode| {
-        assert_eq!(mode, TransactionMode::ReadWrite);
+        assert_eq!(Some(mode), modes.next());
         Ok(TxHandle::new(store, mode, ()))
     });
     uow.expect_commit().times(3).returning(move |mut tx| {
@@ -98,19 +105,7 @@ async fn mock_event() {
         Ok(())
     });
     uow.expect_rollback().times(0);
-    let mut rates = MockRateLimitRepository::new();
-    rates
-        .expect_increment()
-        .times(2)
-        .returning(move |_, _, _, _| {
-            Ok(RateLimitStatus {
-                count: 1,
-                started_at: now,
-                expires_at: now + Duration::minutes(5),
-                blocked_until: None,
-                allowed: true,
-            })
-        });
+    let rates = MockRateLimitRepository::new();
     let mut admins = MockAdminRepository::new();
     admins.expect_find_by_identity().times(1).returning(|_, _| {
         Ok(Some(AdminState::new(
@@ -128,6 +123,26 @@ async fn mock_event() {
         )])
     });
     let mut otps = MockOtpChallengeRepository::new();
+    otps.expect_next_intent().once().returning(move |_, _| {
+        Ok(Some(OtpIntent {
+            context: OtpIntakeContext {
+                work: challenge,
+                identity: IdentityDigest::new([1; 32]),
+                browser: request().browser,
+                purpose: AuthPurpose::SignIn,
+                predecessor: None,
+                created_at: now,
+                expires_at: now + Duration::MINUTE,
+            },
+            recipient_envelope: SecretBytes::new(vec![42; 32]),
+        }))
+    });
+    otps.expect_take_live_intent()
+        .once()
+        .returning(move |_, id, _| {
+            assert_eq!(id, challenge);
+            Ok(true)
+        });
     otps.expect_issue()
         .times(1)
         .returning(|_, state, predecessor| {
@@ -144,6 +159,10 @@ async fn mock_event() {
         });
     let mut crypto = MockAdminAuthenticator::new();
     crypto
+        .expect_unprotect()
+        .once()
+        .returning(|_, _| Ok(SecretBytes::new(b"+989120000001".to_vec())));
+    crypto
         .expect_identity_digest()
         .times(1)
         .returning(|_| Ok(IdentityDigest::new([1; 32])));
@@ -157,9 +176,6 @@ async fn mock_event() {
     let mut clock = MockClock::new();
     clock.expect_now().returning(move || Ok(now));
     let mut ids = MockIdGenerator::new();
-    ids.expect_next_challenge_id()
-        .times(1)
-        .returning(move || Ok(challenge));
     ids.expect_next_audit_id().times(2).returning({
         let mut values = vec![audit_id, event_key].into_iter();
         move || Ok(values.next().unwrap())
@@ -195,7 +211,7 @@ async fn mock_event() {
         secondary: &secondary,
         policy: &policy(),
     }
-    .execute(request())
+    .process_one()
     .await
     .unwrap();
 }
@@ -223,7 +239,7 @@ async fn fake_event_and_rollback() {
         if fail_audit {
             audits.fail_next_append();
         }
-        let result = RequestAdminOtp {
+        let service = RequestAdminOtp {
             uow: &uow,
             admins: &admins,
             rates: &rates,
@@ -235,12 +251,14 @@ async fn fake_event_and_rollback() {
             primary: &primary,
             secondary: &secondary,
             policy: &policy(),
-        }
-        .execute(request())
-        .await;
+        };
+        service.execute(request()).await.unwrap();
+        assert!(primary.captured().is_empty());
+        let result = service.process_one().await;
         assert_eq!(result.is_ok(), !fail_audit);
         let state = store.try_read_committed().unwrap();
         if fail_audit {
+            assert_eq!(state.otp_intents.len(), 1);
             assert!(state.admin_otps.is_empty());
             assert!(state.audit_entries.is_empty());
             assert!(primary.captured().is_empty());

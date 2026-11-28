@@ -22,6 +22,36 @@ def load_checker():
 
 
 class TraceabilityTest(unittest.TestCase):
+    def test_final_verifies_before_t491_is_checked(self):
+        checker = load_checker()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            feature = fixture(root, complete=True)
+            path = feature / 'tasks.md'
+            pending = path.read_text().replace('[X] T491', '[ ] T491')
+            path.write_text(pending)
+            self.assertEqual(checker.check(root, feature, 'final'), [])
+            for mutation in (pending.replace('[X] T490', '[ ] T490'),
+                             pending.replace('- [ ] T491 Setup: fixture checkpoint', ''),
+                             pending.replace('| Clock | T004 | T005 | T006 | T008 | T009 |', '')):
+                path.write_text(mutation)
+                self.assertTrue(checker.check(root, feature, 'final'))
+
+    def test_playwright_driver_requires_active_named_registration(self):
+        checker = load_checker()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            feature = fixture(root)
+            tasks = feature / 'tasks.md'
+            tasks.write_text(tasks.read_text().replace('scripts/tests/driver.py', 'e2e/focus.spec.ts'))
+            test = "test('driving_test', async ({page}) => { await page.title(); });"
+            for source in ['// ' + test, '/* ' + test + ' */', 'const text = `'+test+'`;',
+                           test.replace('test(', 'test.skip('), test.replace('driving_test', 'other')]:
+                put(root, 'e2e/focus.spec.ts', source)
+                self.assertIn('T001: driving test symbol missing: driving_test', checker.check(root, feature, 'partial'))
+            put(root, 'e2e/focus.spec.ts', test)
+            self.assertEqual(checker.check(root, feature, 'partial'), [])
+
     def test_traceability_checker_rejects_implementation_without_driving_test(self):
         self.assertTrue(CHECKER.is_file(), "traceability checker is missing")
         checker = load_checker()

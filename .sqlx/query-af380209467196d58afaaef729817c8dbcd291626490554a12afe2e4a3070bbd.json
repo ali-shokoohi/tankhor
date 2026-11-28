@@ -1,0 +1,115 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.restore_generation,d.database_instance,d.registry_consumption_id,\n                    d.statement_digest,d.identity_binding,d.coordinator_id,g.issued_at,g.expires_at\n             FROM restore_enrollment_grants g JOIN restore_apply_dispositions d USING (approval_id,target_id)\n             WHERE g.approval_id=$1 AND g.target_id=$2 AND g.consumed_at IS NULL\n               AND g.issuance_epoch=$3::text::numeric AND g.issued_at <= $4 AND $4 < g.expires_at\n             FOR UPDATE OF g",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "restore_generation",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "restore_apply_dispositions",
+            "name": "restore_generation"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "database_instance",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "restore_apply_dispositions",
+            "name": "database_instance"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "registry_consumption_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "restore_apply_dispositions",
+            "name": "registry_consumption_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "statement_digest",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "restore_apply_dispositions",
+            "name": "statement_digest"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "identity_binding",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "restore_apply_dispositions",
+            "name": "identity_binding"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "coordinator_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "restore_apply_dispositions",
+            "name": "coordinator_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "issued_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "restore_enrollment_grants",
+            "name": "issued_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "restore_enrollment_grants",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "af380209467196d58afaaef729817c8dbcd291626490554a12afe2e4a3070bbd"
+}

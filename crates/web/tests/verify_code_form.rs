@@ -30,6 +30,10 @@ async fn verify_code_form_sets_restricted_proof_only() {
         .await
         .unwrap();
     let browser = String::from_utf8(browser.expose().to_vec()).unwrap();
+    let browser_cookie = format!(
+        "{}={browser}",
+        CookieKind::PrimaryCeremony.cookie_name(cookies)
+    );
     // The issued browser capability is retained separately from the restricted proof cookie.
     let request_app = request_code_router(fixture.services.clone(), fixture.csrf(), cookies);
     let response = request_app
@@ -37,13 +41,7 @@ async fn verify_code_form_sets_restricted_proof_only() {
             Request::post("/console/sign-in/request-code")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::ORIGIN, ORIGIN)
-                .header(
-                    header::COOKIE,
-                    format!(
-                        "{}={browser}",
-                        CookieKind::PrimaryCeremony.cookie_name(cookies)
-                    ),
-                )
+                .header(header::COOKIE, &browser_cookie)
                 .extension(OriginBinding(BindingDigest::new([8; 32])))
                 .extension(CsrfContext::new(CSRF))
                 .body(Body::from(format!(
@@ -54,28 +52,32 @@ async fn verify_code_form_sets_restricted_proof_only() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(fixture.sms.captured().is_empty());
+    assert!(
+        support::factor_fixture::otp_service(&fixture)
+            .process_one()
+            .await
+            .unwrap()
+    );
 
-    let challenge = fixture
-        .store
-        .try_read_committed()
-        .unwrap()
-        .admin_otps
-        .keys()
-        .next()
-        .copied()
-        .unwrap()
-        .to_string();
     let app = verify_code_router(fixture.services.clone(), fixture.csrf(), cookies);
+    assert_verification_form(
+        app.clone(),
+        response.headers()[header::LOCATION].to_str().unwrap(),
+        &browser,
+        cookies,
+    )
+    .await;
     let response = app
         .oneshot(
             Request::post("/console/sign-in/verify-code")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .header(header::ORIGIN, ORIGIN)
-                .header(header::COOKIE, format!("{}={browser}", CookieKind::PrimaryCeremony.cookie_name(cookies)))
+                .header(header::COOKIE, &browser_cookie)
                 .extension(OriginBinding(BindingDigest::new([8; 32])))
                 .extension(CsrfContext::new(CSRF))
                 .body(Body::from(format!(
-                    "phone=%2B989120000001&challenge={challenge}&code=987001&csrf_token={CSRF}&purpose=sign-in"
+                    "phone=%2B989120000001&code=987001&csrf_token={CSRF}&purpose=sign-in"
                 )))
                 .unwrap(),
         )
@@ -122,6 +124,44 @@ async fn verify_code_form_sets_restricted_proof_only() {
         .await
         .unwrap();
     assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+}
+
+async fn assert_verification_form(
+    app: axum::Router,
+    location: &str,
+    browser: &str,
+    cookies: CookieSecurityPolicy,
+) {
+    let page = app
+        .oneshot(
+            Request::get(location)
+                .header(
+                    header::COOKIE,
+                    format!(
+                        "{}={browser}",
+                        CookieKind::PrimaryCeremony.cookie_name(cookies)
+                    ),
+                )
+                .extension(CsrfContext::new(CSRF))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+    let body = String::from_utf8(
+        axum::body::to_bytes(page.into_body(), 65536)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(body.contains("action=\"/console/sign-in/verify-code\""));
+    for name in ["phone", "code", "csrf_token"] {
+        assert!(body.contains(&format!("name=\"{name}\"")));
+    }
+    assert!(!body.contains("987001") && !body.contains("name=\"challenge\""));
 }
 
 async fn invite_active_admin(fixture: &Fixture) {

@@ -36,6 +36,7 @@ fn limit(attempts: i64) -> RateLimit {
         session_idle_ttl_seconds: Some(60),
         session_absolute_ttl_seconds: Some(120),
         otp_max_attempts: Some(3),
+        otp_intake_capacity: Some(16),
         subject_rate_limit: Some(RateLimitInput {
             max_attempts: Some(attempts),
             window_seconds: Some(60),

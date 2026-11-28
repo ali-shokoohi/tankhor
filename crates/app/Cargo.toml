@@ -10,6 +10,9 @@ default = []
 dev-fakes = ["dep:testkit", "testkit/fakes", "admin/mocks", "kernel/mocks"]
 
 [dependencies]
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
+ring = "=0.17.14"
+serde_json_canonicalizer = "=0.4.1"
 admin = { path = "../admin" }
 axum.workspace = true
 kernel = { path = "../kernel" }
@@ -18,6 +21,7 @@ infra-postgres = { path = "../infra-postgres" }
 infra-sms = { path = "../infra-sms" }
 infra-system = { path = "../infra-system" }
 serde_json.workspace = true
+serde.workspace = true
 time.workspace = true
 testkit = { path = "../testkit", default-features = false, optional = true }
 thiserror.workspace = true
@@ -28,7 +32,11 @@ web = { path = "../web" }
 worker = { path = "../worker" }
 
 [dev-dependencies]
+async-trait.workspace = true
 serde_json.workspace = true
+totp-rs.workspace = true
+uuid.workspace = true
+wiremock.workspace = true
 
 [[test]]
 name = "foundation_fake_serve"
@@ -48,6 +56,14 @@ required-features = ["dev-fakes"]
 
 [[test]]
 name = "integration_worker"
+required-features = ["dev-fakes"]
+
+[[test]]
+name = "integration_restore_apply"
+required-features = ["dev-fakes"]
+
+[[test]]
+name = "integration_maintenance_enrollment"
 required-features = ["dev-fakes"]
 
 [lints]

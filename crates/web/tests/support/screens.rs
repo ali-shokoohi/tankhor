@@ -446,32 +446,21 @@ pub async fn render_screen_with(
         )
         .await,
         Screen::SecondFactor => {
-            let enrollment = seed_enrollment(&fixture, EnrollmentPurpose::Addition).await;
+            let primary = super::factor_fixture::sign_in(&fixture).await;
             second_factor_router(fixture.services.clone(), fixture.csrf(), cookies)
                 .oneshot(
-                    Request::get(with_query(
-                        "/console/sign-in/second-factor",
-                        selection,
-                        &format!(
-                            "target={}&session={}&epoch=0",
-                            enrollment.target, enrollment.session
-                        ),
-                    ))
-                    .header(
-                        header::COOKIE,
-                        with_extra(
-                            Some(enrollment_cookie(
-                                &enrollment.proof,
-                                &enrollment.browser,
-                                cookies,
-                            )),
-                            extra_cookie,
+                    Request::get(with_query("/console/sign-in/second-factor", selection, ""))
+                        .header(
+                            header::COOKIE,
+                            with_extra(
+                                Some(enrollment_cookie(&primary.proof, &primary.browser, cookies)),
+                                extra_cookie,
+                            )
+                            .unwrap(),
                         )
+                        .extension(CsrfContext::new(CSRF))
+                        .body(Body::empty())
                         .unwrap(),
-                    )
-                    .extension(CsrfContext::new(CSRF))
-                    .body(Body::empty())
-                    .unwrap(),
                 )
                 .await
                 .unwrap()

@@ -2,7 +2,8 @@
 use crate::{
     application::verify_admin_otp::PrimaryProof,
     domain::{
-        auth_state::{AuthPurpose, AuthStage},
+        admin_state::EnrollmentPurpose,
+        auth_state::{AuthBinding, AuthPurpose, AuthStage},
         secrets::SecretBytes,
     },
     ports::{
@@ -46,6 +47,57 @@ pub struct GetEnrollment<'a> {
 }
 
 impl GetEnrollment<'_> {
+    /// Resolve the continuation from independently presented proof and browser capabilities.
+    /// The requested purpose is a selector, never an authorization grant.
+    /// # Errors
+    /// Refuses missing, expired, consumed or differently bound proofs and authorizations.
+    pub async fn execute_browser(
+        &self,
+        token: SecretBytes,
+        browser: SecretBytes,
+        purpose: EnrollmentPurpose,
+    ) -> Result<(EnrollmentView, AuthBinding), DomainError> {
+        let reference = self
+            .authenticator
+            .token_digest(TokenPurpose::PrimaryProof, token.clone())
+            .await?;
+        let digest = self
+            .authenticator
+            .token_digest(TokenPurpose::Browser, browser.clone())
+            .await?;
+        let now = self.clock.now().await?;
+        let mut tx = self.uow.begin(TransactionMode::ReadOnly).await?;
+        let binding = match self
+            .sessions
+            .primary_binding(
+                &mut tx,
+                reference,
+                digest,
+                AuthPurpose::Enrollment(purpose),
+                now,
+            )
+            .await
+        {
+            Ok(binding) => {
+                self.uow.commit(tx).await?;
+                binding
+            }
+            Err(e) => {
+                self.uow.rollback(tx).await?;
+                return Err(e);
+            }
+        };
+        let view = self
+            .execute(GetEnrollmentInput {
+                proof: PrimaryProof {
+                    token,
+                    binding: binding.clone(),
+                },
+                browser,
+            })
+            .await?;
+        Ok((view, binding))
+    }
     /// # Errors
     /// Refuses a wrong purpose/stage/browser, stale authority, invalid primary proof,
     /// missing enrollment authorization, and expired or consumed ceremony state.

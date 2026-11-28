@@ -47,10 +47,19 @@ async fn audit_guards_reject_privileged_dml(
     assert_audit_shape(db.admin_pool()).await;
     let migration = db.admin_pool().clone();
 
-    for statement in [
-        "UPDATE audit_log SET reason_code = 'admin_revoked' WHERE id = '019a53a0-0000-7000-8000-000000000051'",
-        "DELETE FROM audit_log WHERE id = '019a53a0-0000-7000-8000-000000000051'",
-        "TRUNCATE audit_log",
+    for (statement, expected_code) in [
+        (
+            "UPDATE audit_log SET reason_code = 'admin_revoked' WHERE id = '019a53a0-0000-7000-8000-000000000051'",
+            "P0001",
+        ),
+        (
+            "DELETE FROM audit_log WHERE id = '019a53a0-0000-7000-8000-000000000051'",
+            "P0001",
+        ),
+        // Since 0012 a disposition references this table. PostgreSQL checks
+        // incoming FKs before firing BEFORE TRUNCATE. Exercise both guards.
+        ("TRUNCATE audit_log", "0A000"),
+        ("TRUNCATE audit_log CASCADE", "P0001"),
     ] {
         let error = sqlx::query(statement)
             .execute(&migration)
@@ -59,7 +68,11 @@ async fn audit_guards_reject_privileged_dml(
         let database = error
             .as_database_error()
             .expect("guard rejection must be a database error");
-        assert_eq!(database.code().as_deref(), Some("P0001"), "{statement}");
+        assert_eq!(
+            database.code().as_deref(),
+            Some(expected_code),
+            "{statement}"
+        );
     }
     assert_eq!(audit_count(&migration).await, 1);
     migration.close().await;

@@ -4,17 +4,22 @@
 <body class="tk-console">{% include "../partials/foundation_chrome.html" %}<main id="main-content" class="tk-shell-main" tabindex="-1">
 <h1>{{ heading }}</h1>
 <noscript><p role="note">{{ guidance }}</p></noscript>
-<form method="post" action="/console/sign-in/totp">
+{% for choice in choices %}
+{% let totp = choice.kind == admin::domain::credential_state::CredentialKind::Totp %}
+<form method="post" action="{% if totp %}/console/sign-in/totp{% else %}/console/sign-in/passkey/begin{% endif %}">
   <input type="hidden" name="csrf_token" value="{{ csrf }}">
   <input type="hidden" name="target" value="{{ target }}">
   <input type="hidden" name="session" value="{{ session }}">
   <input type="hidden" name="epoch" value="{{ epoch }}">
   <input type="hidden" name="lang" value="{{ lang }}">
   <input type="hidden" name="theme" value="{{ theme }}">
-  <label>{{ "second-factor-credential-label"|fluent(lang) }}<input name="credential" required></label>
-  <label>{{ "second-factor-revision-label"|fluent(lang) }}<input name="credential_revision" type="number" min="0" value="0" required></label>
+  <input type="hidden" name="credential" value="{{ choice.id }}">
+  <input type="hidden" name="credential_revision" value="{{ choice.revision }}">
+  {% if totp %}
   <label>{{ code_label }}<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
   <button type="submit">{{ submit }}</button>
+  {% else %}<button type="submit">{{ "passkey-heading"|fluent(lang) }}</button>{% endif %}
 </form>
+{% endfor %}
 </main></body>
 </html>

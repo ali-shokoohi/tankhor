@@ -19,6 +19,7 @@ fn policy() -> SecurityPolicy {
         session_idle_ttl_seconds: Some(900),
         session_absolute_ttl_seconds: Some(3600),
         otp_max_attempts: Some(5),
+        otp_intake_capacity: Some(16),
         subject_rate_limit: Some(RateLimitInput {
             max_attempts: Some(5),
             window_seconds: Some(300),

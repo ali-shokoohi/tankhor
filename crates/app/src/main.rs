@@ -10,6 +10,11 @@ use app::provision_admin::provision_from_env;
 use app::seed_foundation::seed_foundation_from_env;
 use app::serve::run_from_env;
 
+mod operator_approval;
+
+#[cfg(all(unix, feature = "dev-fakes"))]
+mod restore_receiver;
+
 #[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -18,6 +23,13 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
 
+    if command == "restore-authorize-enrollment" {
+        return operator_approval::run(args);
+    }
+    #[cfg(all(unix, feature = "dev-fakes"))]
+    if command == "restore-apply-stdio" && args.next().is_none() {
+        return restore_receiver::run();
+    }
     if !AppConfig::command_requires_runtime_config(&command) {
         if args.next().is_some() {
             eprintln!("unexpected arguments after `openapi`");

@@ -9,6 +9,24 @@ use kernel::ports::unit_of_work::{StoreId, TxHandle};
 /// Transactional working-set snapshot shared by all in-memory fake repositories.
 #[derive(Clone, Debug, Default)]
 pub struct FakeState {
+    pub(crate) restore_dispositions: BTreeMap<
+        [u8; 16],
+        (
+            admin::ports::admin_repository::RestoreClaim,
+            kernel::ids::AuditId,
+            admin::domain::admin_state::SecurityEpoch,
+            Option<time::OffsetDateTime>,
+        ),
+    >,
+    pub(crate) provider_attempts: BTreeMap<
+        (
+            kernel::ids::ChallengeId,
+            admin::ports::otp_challenge_repository::ProviderSlot,
+        ),
+        super::otp_challenge_repository::Attempt,
+    >,
+    pub otp_intents:
+        BTreeMap<kernel::ids::ChallengeId, admin::ports::otp_challenge_repository::OtpIntent>,
     pub rate_limits: BTreeMap<
         admin::ports::rate_limit_repository::RateLimitKey,
         super::rate_limit_repository::RateLimitBucket,

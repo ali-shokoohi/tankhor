@@ -2,7 +2,11 @@
 
 use super::store::{FakeState, FakeStore};
 use admin::{
-    domain::{auth_state::BindingDigest, secrets::SecretBytes, session_state::SessionState},
+    domain::{
+        auth_state::{AuthBinding, AuthPurpose, AuthStage, BindingDigest},
+        secrets::SecretBytes,
+        session_state::SessionState,
+    },
     ports::session_store::{PendingCheck, PendingRecord, PendingView, SessionRecord, SessionStore},
 };
 use kernel::{
@@ -50,6 +54,28 @@ impl FakeSessionStore {
             state.admin_pending.insert(key, pending);
             Ok(result)
         })
+    }
+
+    async fn lock_grant(
+        &self,
+        tx: &mut TxHandle,
+        binding: &AuthBinding,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError> {
+        use admin::ports::admin_repository::AdminRepository;
+        if let AuthPurpose::Maintenance(id) = binding.purpose {
+            super::admin_repository::FakeAdminRepository::new(self.store.clone())
+                .live_restore_grant(tx, id, binding.target, now)
+                .await
+                .map_err(|e| {
+                    if e.code() == ErrorCode::StaleRevision {
+                        denied()
+                    } else {
+                        e
+                    }
+                })?;
+        }
+        Ok(())
     }
 }
 
@@ -164,7 +190,18 @@ impl SessionStore for FakeSessionStore {
         tx: &mut TxHandle,
         pending: PendingRecord,
     ) -> Result<(), DomainError> {
+        let binding = pending.state().binding();
+        self.lock_grant(tx, binding, pending.state().created_at())
+            .await?;
         self.store.with_write(tx, |state| {
+            let binding = pending.state().binding();
+            if matches!(binding.purpose, AuthPurpose::Maintenance(_)) {
+                pending.state().check(
+                    binding,
+                    state.admins.get(&binding.target).ok_or_else(denied)?,
+                    pending.state().created_at(),
+                )?;
+            }
             if !state.admins.contains_key(&pending.state().binding().target) {
                 return Err(DomainError::validation(ErrorCode::NotFound));
             }
@@ -187,6 +224,7 @@ impl SessionStore for FakeSessionStore {
         tx: &mut TxHandle,
         check: PendingCheck,
     ) -> Result<PendingView, DomainError> {
+        self.lock_grant(tx, &check.binding, check.now).await?;
         self.store.with_read(tx, |state| {
             read_pending(state, &check, |p, a| p.view(&check, a))
         })
@@ -197,9 +235,38 @@ impl SessionStore for FakeSessionStore {
         tx: &mut TxHandle,
         check: PendingCheck,
     ) -> Result<SecretBytes, DomainError> {
+        self.lock_grant(tx, &check.binding, check.now).await?;
         self.store.with_read(tx, |state| {
             read_pending(state, &check, |p, a| p.verification_state(&check, a))
         })
+    }
+
+    async fn primary_binding(
+        &self,
+        tx: &mut TxHandle,
+        reference: BindingDigest,
+        browser: BindingDigest,
+        purpose: AuthPurpose,
+        now: OffsetDateTime,
+    ) -> Result<AuthBinding, DomainError> {
+        let binding = self.store.with_read(tx, |state| {
+            let pending = state
+                .admin_pending
+                .get(reference.as_bytes())
+                .ok_or_else(denied)?;
+            let binding = pending.state().binding();
+            if binding.browser != browser
+                || binding.stage != AuthStage::PrimaryVerified
+                || binding.purpose != purpose
+            {
+                return Err(denied());
+            }
+            let admin = state.admins.get(&binding.target).ok_or_else(denied)?;
+            pending.state().check(binding, admin, now)?;
+            Ok(binding.clone())
+        })?;
+        self.lock_grant(tx, &binding, now).await?;
+        Ok(binding)
     }
 
     async fn consume_pending(
@@ -207,6 +274,7 @@ impl SessionStore for FakeSessionStore {
         tx: &mut TxHandle,
         check: PendingCheck,
     ) -> Result<(), DomainError> {
+        self.lock_grant(tx, &check.binding, check.now).await?;
         self.mutate_pending(tx, &check, |p, a| p.consume(&check, a))
     }
 
@@ -215,6 +283,7 @@ impl SessionStore for FakeSessionStore {
         tx: &mut TxHandle,
         check: PendingCheck,
     ) -> Result<(), DomainError> {
+        self.lock_grant(tx, &check.binding, check.now).await?;
         self.mutate_pending(tx, &check, |p, a| p.supersede(&check, a))
     }
 
@@ -236,6 +305,7 @@ impl SessionStore for FakeSessionStore {
         tx: &mut TxHandle,
         check: PendingCheck,
     ) -> Result<SecretBytes, DomainError> {
+        self.lock_grant(tx, &check.binding, check.now).await?;
         self.mutate_pending(tx, &check, |p, a| p.present_provisioning(&check, a))
     }
 }

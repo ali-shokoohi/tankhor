@@ -26,6 +26,8 @@ use testkit::fakes::{
 };
 #[path = "support/enrollment_fixture.rs"]
 mod fixture;
+#[path = "support/maintenance_enrollment.rs"]
+mod maintenance;
 
 #[tokio::test]
 async fn passkey_enrollment_confirms_bound_factor_once() {
@@ -44,6 +46,18 @@ async fn passkey_enrollment_confirms_bound_factor_once() {
         "epoch_changed",
         "credential",
         "audit",
+    ] {
+        drive(scenario).await;
+    }
+}
+#[tokio::test]
+async fn maintenance_passkey_commits_fresh_factor_without_session() {
+    for scenario in [
+        "maintenance",
+        "maintenance_expired",
+        "maintenance_epoch",
+        "maintenance_spent_before_begin",
+        "maintenance_spent_before_finish",
     ] {
         drive(scenario).await;
     }
@@ -69,11 +83,25 @@ async fn drive(scenario: &str) {
     let clock = FixedClock::new(fixture::now());
     let ids = SequenceIdGenerator::new(100);
     let policy = fixture::policy();
-    store.seed(|state| {
-        let target = fixture::target(true);
-        state.admins.insert(target.id(), target);
-        state.admin_pending.insert([5; 32], fixture::pending());
-    });
+    let maintenance = scenario.starts_with("maintenance");
+    let primary = if maintenance {
+        maintenance::proof(
+            &store,
+            &crypto,
+            &ids,
+            &policy,
+            fixture::now(),
+            fixture::target(false).id(),
+        )
+        .await
+    } else {
+        store.seed(|state| {
+            let target = fixture::target(true);
+            state.admins.insert(target.id(), target);
+            state.admin_pending.insert([5; 32], fixture::pending());
+        });
+        fixture::check()
+    };
     let begin = BeginPasskeyEnrollment {
         uow: &uow,
         admins: &admins,
@@ -84,12 +112,21 @@ async fn drive(scenario: &str) {
         ids: &ids,
         policy: &policy,
     };
-    let started = begin
-        .execute(BeginPasskeyEnrollmentInput {
-            proof: fixture::check(),
-        })
-        .await
-        .unwrap();
+    let input = BeginPasskeyEnrollmentInput { proof: primary };
+    if scenario == "maintenance_spent_before_begin" {
+        maintenance::spend(&store, input.proof.binding.target, fixture::now()).await;
+        let snapshot = store.try_read_committed().unwrap();
+        assert!(begin.begin_maintenance(input).await.is_err());
+        maintenance::assert_unchanged(&snapshot, &store.try_read_committed().unwrap());
+        return;
+    }
+    let started = if maintenance {
+        assert!(begin.execute(input.clone()).await.is_err());
+        begin.begin_maintenance(input).await.unwrap()
+    } else {
+        assert!(begin.begin_maintenance(input.clone()).await.is_err());
+        begin.execute(input).await.unwrap()
+    };
     let reference = crypto
         .token_digest(TokenPurpose::Ceremony, started.token)
         .await
@@ -100,7 +137,12 @@ async fn drive(scenario: &str) {
         binding: started.binding.clone(),
         now: fixture::now(),
     };
-    let mut tx = uow.begin(TransactionMode::ReadOnly).await.unwrap();
+    let mode = if maintenance {
+        TransactionMode::ReadWrite
+    } else {
+        TransactionMode::ReadOnly
+    };
+    let mut tx = uow.begin(mode).await.unwrap();
     let protected_state = sessions
         .verification_state(&mut tx, proof.clone())
         .await
@@ -179,6 +221,42 @@ async fn drive(scenario: &str) {
             response
         },
     };
+    if maintenance {
+        let target = input.proof.binding.target;
+        if scenario == "maintenance_spent_before_finish" {
+            maintenance::spend(&store, target, fixture::now()).await;
+        }
+        if scenario == "maintenance_spent_before_finish"
+            || maintenance::invalidate(scenario, &store, &clock, target)
+        {
+            let snapshot = store.try_read_committed().unwrap();
+            assert!(service.finish_maintenance(input).await.is_err());
+            maintenance::assert_unchanged(&snapshot, &store.try_read_committed().unwrap());
+            return;
+        }
+        assert!(service.execute(input.clone()).await.is_err());
+        let mut wrong = input.clone();
+        wrong.proof.binding.purpose = AuthPurpose::Maintenance([99; 16]);
+        assert!(service.finish_maintenance(wrong).await.is_err());
+        let mut invalid = input.clone();
+        invalid.response = fixture::secret("invalid");
+        assert!(service.finish_maintenance(invalid).await.is_err());
+        audit.fail_next_append();
+        assert!(service.finish_maintenance(input.clone()).await.is_err());
+        maintenance::assert_unchanged(&before, &store.try_read_committed().unwrap());
+        assert!(maintenance::grant_live(&store, target, fixture::now()).await);
+        let (): () = service.finish_maintenance(input.clone()).await.unwrap();
+        let saved = store.try_read_committed().unwrap();
+        assert!(service.finish_maintenance(input).await.is_err());
+        maintenance::assert_unchanged(&saved, &store.try_read_committed().unwrap());
+        assert!(!maintenance::grant_live(&store, target, fixture::now()).await);
+        let enrolled = saved.admin_credentials[&credential].state();
+        assert_eq!(enrolled.epoch(), saved.admins[&target].epoch());
+        assert_eq!(enrolled.admin_id(), target);
+        maintenance::assert_completed(&before, &saved, target, Factor::Passkey, fixture::now());
+        return;
+    }
+    assert!(service.finish_maintenance(input.clone()).await.is_err());
     let result = service.execute(input.clone()).await;
     assert_eq!(result.is_ok(), scenario == "valid", "{scenario}");
     let after = store.try_read_committed().unwrap();

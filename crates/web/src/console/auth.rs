@@ -12,7 +12,7 @@ use admin::application::prepare_access_form::PrepareAccessForm;
 use admin::application::request_admin_otp::{RequestAdminOtp, RequestOtp};
 use admin::application::sign_out::SignOut;
 use admin::application::totp::{FinishTotp, FinishTotpInput};
-use admin::application::verify_admin_otp::{VerifyAdminOtp, VerifyOtp};
+use admin::application::verify_admin_otp::{BrowserVerifyOtp, VerifyAdminOtp};
 use admin::domain::admin_state::SecurityEpoch;
 use admin::domain::auth_state::{AuthBinding, AuthPurpose, AuthStage, BindingDigest};
 use admin::domain::secrets::SecretBytes;
@@ -45,6 +45,7 @@ struct SignInState {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct SignInQuery {
+    purpose: Option<String>,
     lang: Option<String>,
     theme: Option<String>,
     #[serde(rename = "return")]
@@ -54,6 +55,7 @@ pub struct SignInQuery {
 #[derive(Template)]
 #[template(path = "console/sign_in.html")]
 struct SignInView {
+    purpose: &'static str,
     lang: &'static str,
     dir: &'static str,
     theme: &'static str,
@@ -73,8 +75,10 @@ impl SignInView {
         theme: kernel::locale::Theme,
         csrf: String,
         return_target: String,
+        purpose: AuthPurpose,
     ) -> Result<Self, I18nError> {
         Ok(Self {
+            purpose: purpose_tag(purpose),
             lang: locale.as_tag(),
             dir: locale.direction().as_str(),
             theme: theme.as_str(),
@@ -120,7 +124,7 @@ async fn handle_sign_in(
         let form = (PrepareAccessForm {
             authenticator: state.authenticator.as_ref(),
         })
-        .execute(browser.clone())
+        .browser_bound(browser.clone())
         .await?;
         let csrf = String::from_utf8(form.csrf.expose().to_vec()).map_err(|_| {
             kernel::error::DomainError::validation(kernel::error::ErrorCode::InvalidValue)
@@ -135,6 +139,7 @@ async fn handle_sign_in(
             ),
             csrf,
             return_target,
+            requested_purpose(query.purpose.as_deref())?,
         )
         .map_err(|_| {
             kernel::error::DomainError::validation(kernel::error::ErrorCode::InvalidValue)
@@ -199,12 +204,33 @@ struct RequestCodeState {
 
 #[derive(Debug, Deserialize)]
 struct RequestCodeForm {
+    purpose: Option<String>,
     csrf_token: String,
     phone: String,
     lang: Option<String>,
     #[serde(rename = "return")]
     return_target: Option<String>,
     predecessor: Option<String>,
+}
+
+fn requested_purpose(value: Option<&str>) -> Result<AuthPurpose, DomainError> {
+    use admin::domain::admin_state::EnrollmentPurpose;
+    match value {
+        None | Some("sign-in") => Ok(AuthPurpose::SignIn),
+        Some("addition") => Ok(AuthPurpose::Enrollment(EnrollmentPurpose::Addition)),
+        Some("recovery") => Ok(AuthPurpose::Enrollment(EnrollmentPurpose::Recovery)),
+        _ => Err(invalid()),
+    }
+}
+
+fn purpose_tag(purpose: AuthPurpose) -> &'static str {
+    use admin::domain::admin_state::EnrollmentPurpose;
+    match purpose {
+        AuthPurpose::SignIn => "sign-in",
+        AuthPurpose::Enrollment(EnrollmentPurpose::Addition) => "addition",
+        AuthPurpose::Enrollment(EnrollmentPurpose::Recovery) => "recovery",
+        AuthPurpose::Maintenance(_) => "maintenance",
+    }
 }
 
 /// Request a primary OTP without creating any session or protected access grant.
@@ -236,6 +262,9 @@ async fn handle_request_code(
     if form.phone.trim().is_empty() {
         return localized_form_error(locale, StatusCode::UNPROCESSABLE_ENTITY);
     }
+    let Ok(purpose) = requested_purpose(form.purpose.as_deref()) else {
+        return localized_form_error(locale, StatusCode::UNPROCESSABLE_ENTITY);
+    };
     let result = async {
         let browser = browser_digest(&state.services, &headers, state.cookies).await?;
         let origin = origin.0;
@@ -262,7 +291,7 @@ async fn handle_request_code(
             phone: SecretBytes::new(form.phone.into_bytes()),
             browser,
             origin,
-            purpose: AuthPurpose::SignIn,
+            purpose,
             predecessor,
         })
         .await
@@ -271,11 +300,15 @@ async fn handle_request_code(
     match result {
         Ok(()) => {
             let target = safe_return_target(form.return_target.as_deref());
-            let location = format!(
+            let mut location = format!(
                 "/console/sign-in/verify-code?lang={}&return={}",
                 locale.as_tag(),
                 encode_query(&target)
             );
+            if purpose != AuthPurpose::SignIn {
+                location.push_str("&purpose=");
+                location.push_str(purpose_tag(purpose));
+            }
             (
                 StatusCode::SEE_OTHER,
                 [
@@ -288,14 +321,22 @@ async fn handle_request_code(
         Err(error) if error.code() == ErrorCode::InvalidValue => {
             localized_form_error(locale, StatusCode::UNPROCESSABLE_ENTITY)
         }
+        Err(error)
+            if matches!(
+                error.code(),
+                ErrorCode::PrerequisiteUnavailable | ErrorCode::CommitOutcomeUnknown
+            ) =>
+        {
+            localized_form_error(locale, StatusCode::SERVICE_UNAVAILABLE)
+        }
         Err(_) => localized_form_error(locale, StatusCode::UNAUTHORIZED),
     }
 }
 
 #[derive(Debug, Deserialize)]
 struct VerifyCodeForm {
+    purpose: Option<String>,
     phone: String,
-    challenge: String,
     code: String,
     csrf_token: String,
     lang: Option<String>,
@@ -310,12 +351,62 @@ pub fn verify_code_router(
     cookies: CookieSecurityPolicy,
 ) -> Router {
     Router::new()
-        .route("/console/sign-in/verify-code", post(handle_verify_code))
+        .route(
+            "/console/sign-in/verify-code",
+            get(verify_code_page).post(handle_verify_code),
+        )
         .route_layer(middleware::from_fn_with_state(
             csrf,
             enforce_csrf_middleware,
         ))
         .with_state(RequestCodeState { services, cookies })
+}
+
+#[derive(Template)]
+#[template(path = "console/verify_code.html")]
+struct VerifyCodePage<'a> {
+    purpose: &'static str,
+    lang: &'static str,
+    dir: &'static str,
+    theme: &'static str,
+    csrf: &'a str,
+    return_target: String,
+}
+
+async fn verify_code_page(
+    State(state): State<RequestCodeState>,
+    Query(query): Query<SignInQuery>,
+    context: Option<Extension<crate::security::CsrfContext>>,
+    headers: HeaderMap,
+) -> Response {
+    let locale =
+        crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
+    let Some(Extension(context)) = context else {
+        return localized_form_error(locale, StatusCode::FORBIDDEN);
+    };
+    let Ok(csrf) = std::str::from_utf8(context.expected_bytes()) else {
+        return localized_form_error(locale, StatusCode::FORBIDDEN);
+    };
+    let Ok(purpose) = requested_purpose(query.purpose.as_deref()) else {
+        return localized_form_error(locale, StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let view = VerifyCodePage {
+        purpose: purpose_tag(purpose),
+        lang: locale.as_tag(),
+        dir: locale.direction().as_str(),
+        theme: crate::presentation::resolve_stored_theme(
+            query.theme.as_deref(),
+            &headers,
+            state.cookies,
+        )
+        .as_str(),
+        csrf,
+        return_target: safe_return_target(query.return_target.as_deref()),
+    };
+    match view.render() {
+        Ok(html) => ([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response(),
+        Err(_) => localized_form_error(locale, StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 async fn handle_verify_code(
@@ -330,7 +421,6 @@ async fn handle_verify_code(
     }
     let result = async {
         let browser = browser_digest(&state.services, &headers, state.cookies).await?;
-        let challenge = form.challenge.parse().map_err(|_| invalid())?;
         (VerifyAdminOtp {
             uow: state.services.uow.as_ref(),
             admins: state.services.admins.as_ref(),
@@ -343,13 +433,12 @@ async fn handle_verify_code(
             ids: state.services.ids.as_ref(),
             policy: &state.services.policy,
         })
-        .execute(VerifyOtp {
+        .execute_browser(BrowserVerifyOtp {
             phone: SecretBytes::new(form.phone.into_bytes()),
-            challenge,
             code: SecretBytes::new(form.code.into_bytes()),
             browser,
             origin: origin.0,
-            purpose: AuthPurpose::SignIn,
+            purpose: requested_purpose(form.purpose.as_deref())?,
         })
         .await
     }
@@ -364,11 +453,21 @@ async fn handle_verify_code(
                 return localized_form_error(locale, StatusCode::UNAUTHORIZED);
             };
             let target = safe_return_target(form.return_target.as_deref());
-            let location = format!(
-                "/console/sign-in/second-factor?lang={}&return={}",
-                locale.as_tag(),
-                encode_query(&target)
-            );
+            let location = match proof.binding.purpose {
+                AuthPurpose::Maintenance(_) => {
+                    return localized_form_error(locale, StatusCode::FORBIDDEN);
+                }
+                AuthPurpose::Enrollment(_) => format!(
+                    "/console/access/enrol?lang={}&purpose={}",
+                    locale.as_tag(),
+                    purpose_tag(proof.binding.purpose)
+                ),
+                AuthPurpose::SignIn => format!(
+                    "/console/sign-in/second-factor?lang={}&return={}",
+                    locale.as_tag(),
+                    encode_query(&target)
+                ),
+            };
             (
                 StatusCode::SEE_OTHER,
                 [
@@ -647,9 +746,6 @@ async fn handle_passkey_finish(
 
 #[derive(Debug, Deserialize)]
 struct SecondFactorQuery {
-    target: kernel::ids::AdminId,
-    session: kernel::ids::SessionId,
-    epoch: u64,
     lang: Option<String>,
     theme: Option<String>,
 }
@@ -657,6 +753,7 @@ struct SecondFactorQuery {
 #[derive(Template)]
 #[template(path = "console/second_factor.html")]
 struct SecondFactorView {
+    choices: Vec<admin::application::factor_choices::FactorChoice>,
     lang: &'static str,
     dir: &'static str,
     theme: &'static str,
@@ -694,7 +791,7 @@ async fn handle_second_factor(
     let locale =
         crate::presentation::resolve_locale(query.lang.as_deref(), &headers, state.cookies);
     let result = async {
-        capability_digest(
+        let reference = capability_digest(
             &state.services,
             &headers,
             state.cookies,
@@ -702,12 +799,20 @@ async fn handle_second_factor(
             TokenPurpose::PrimaryProof,
         )
         .await?;
-        browser_digest(&state.services, &headers, state.cookies).await
+        let browser = browser_digest(&state.services, &headers, state.cookies).await?;
+        admin::application::factor_choices::GetFactorChoices {
+            uow: state.services.uow.as_ref(),
+            sessions: state.services.sessions.as_ref(),
+            credentials: state.services.credentials.as_ref(),
+            clock: state.services.clock.as_ref(),
+        }
+        .execute(reference, browser)
+        .await
     }
     .await;
-    if result.is_err() {
+    let Ok(decision) = result else {
         return localized_form_error(locale, StatusCode::UNAUTHORIZED);
-    }
+    };
     let Ok(catalog) = ConsoleCatalog::load_authoritative() else {
         return localized_form_error(locale, StatusCode::INTERNAL_SERVER_ERROR);
     };
@@ -737,9 +842,10 @@ async fn handle_second_factor(
         code_label: text("verify-code-label"),
         submit: text("second-factor-submit"),
         guidance: text("passkey-disabled-guidance"),
-        target: query.target,
-        session: query.session,
-        epoch: query.epoch,
+        target: decision.proof.binding.target,
+        session: decision.proof.binding.session,
+        epoch: decision.proof.binding.epoch.value(),
+        choices: decision.choices,
         csrf,
     };
     match view.render() {
@@ -801,19 +907,27 @@ async fn handle_totp(
         )
         .await?;
         let browser = browser_digest(&state.services, &headers, state.cookies).await?;
-        let proof = PendingCheck {
-            reference,
-            binding: AuthBinding {
-                target: form.target.parse().map_err(|_| invalid())?,
-                browser,
-                session: form.session.parse().map_err(|_| invalid())?,
-                purpose: AuthPurpose::SignIn,
-                stage: AuthStage::PrimaryVerified,
-                epoch: SecurityEpoch::new(form.epoch),
-                credential_revision: Some(form.credential_revision),
-            },
-            now: time::OffsetDateTime::UNIX_EPOCH,
-        };
+        let decision = admin::application::factor_choices::GetFactorChoices {
+            uow: state.services.uow.as_ref(),
+            sessions: state.services.sessions.as_ref(),
+            credentials: state.services.credentials.as_ref(),
+            clock: state.services.clock.as_ref(),
+        }
+        .execute(reference, browser)
+        .await?;
+        let proof = decision.proof;
+        let credential = form.credential.parse().map_err(|_| invalid())?;
+        if proof.binding.target != form.target.parse().map_err(|_| invalid())?
+            || proof.binding.session != form.session.parse().map_err(|_| invalid())?
+            || proof.binding.epoch.value() != form.epoch
+            || !decision.choices.iter().any(|choice| {
+                choice.id == credential
+                    && choice.kind == admin::domain::credential_state::CredentialKind::Totp
+                    && choice.revision == form.credential_revision
+            })
+        {
+            return Err(DomainError::unauthorised(ErrorCode::AuthenticationRequired));
+        }
         (FinishTotp {
             uow: state.services.uow.as_ref(),
             admins: state.services.admins.as_ref(),
@@ -825,11 +939,14 @@ async fn handle_totp(
             ids: state.services.ids.as_ref(),
             policy: &state.services.policy,
         })
-        .execute(FinishTotpInput {
-            proof,
-            credential: form.credential.parse().map_err(|_| invalid())?,
-            code: SecretBytes::new(form.code.into_bytes()),
-        })
+        .execute_selected(
+            FinishTotpInput {
+                proof,
+                credential,
+                code: SecretBytes::new(form.code.into_bytes()),
+            },
+            form.credential_revision,
+        )
         .await
     }
     .await;
@@ -910,7 +1027,7 @@ pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
         })
 }
 
-fn encode_query(value: &str) -> String {
+pub(super) fn encode_query(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -1008,13 +1125,36 @@ pub fn safe_return_target(value: Option<&str>) -> String {
     let Some(value) = value else {
         return DEFAULT.to_owned();
     };
-    if value.starts_with("/console")
-        && !value.starts_with("//")
-        && !value.contains(['\\', '\r', '\n', '\0'])
-        && value.bytes().all(|byte| byte.is_ascii_graphic())
-    {
+    if is_console_page(value) {
         value.to_owned()
     } else {
         DEFAULT.to_owned()
+    }
+}
+
+pub(super) fn is_console_page(path: &str) -> bool {
+    use admin::domain::settings::SettingKey;
+    use kernel::ids::{ChangeId, PublicationId, VersionId};
+    if matches!(
+        path,
+        "/console" | "/console/admins" | "/console/audit" | "/console/flags" | "/console/settings"
+    ) {
+        return true;
+    }
+    let Some((route, key)) = path.rsplit_once('/') else {
+        return false;
+    };
+    match route {
+        "/console/settings" => key.parse::<SettingKey>().is_ok(),
+        "/console/changes" => key
+            .parse::<ChangeId>()
+            .is_ok_and(|id| id.to_string() == key),
+        "/console/publications" => key
+            .parse::<PublicationId>()
+            .is_ok_and(|id| id.to_string() == key),
+        "/console/versions" => key
+            .parse::<VersionId>()
+            .is_ok_and(|id| id.to_string() == key),
+        _ => false,
     }
 }

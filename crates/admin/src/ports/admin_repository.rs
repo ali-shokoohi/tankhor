@@ -84,10 +84,59 @@ pub struct AuthorizeEnrollment {
 }
 
 /// Operations always use the supplied transaction; no independent commit.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RestoreClaim {
+    pub approval: [u8; 16],
+    pub generation: [u8; 16],
+    pub database: [u8; 16],
+    pub consumption: [u8; 16],
+    pub target: AdminId,
+    pub identity: [u8; 32],
+    pub digest: [u8; 32],
+    pub coordinator: kernel::ids::CoordinatorId,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+}
+impl fmt::Debug for RestoreClaim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RestoreClaim([REDACTED])")
+    }
+}
+
+/// Operations always use the supplied transaction; no independent commit.
 /// Browser/session/stage proof validation remains in `SessionStore` and services.
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait::async_trait]
 pub trait AdminRepository: Send + Sync {
+    /// Persist disposition and restricted grant. False denotes an identical existing disposition.
+    async fn reserve_restore(
+        &self,
+        tx: &mut TxHandle,
+        claim: &RestoreClaim,
+        event: kernel::ids::AuditId,
+    ) -> Result<bool, DomainError>;
+    /// Lock the target and the exact unspent grant; recheck eligibility, epoch and lifetime.
+    async fn live_restore_grant(
+        &self,
+        tx: &mut TxHandle,
+        approval: [u8; 16],
+        target: AdminId,
+        now: OffsetDateTime,
+    ) -> Result<RestoreClaim, DomainError>;
+    /// Spend a still-live grant atomically in the caller's transaction.
+    async fn consume_restore_grant(
+        &self,
+        tx: &mut TxHandle,
+        approval: [u8; 16],
+        target: AdminId,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError>;
+    /// Inspect by approval, never issue or renew. A conflicting disposition is an error.
+    async fn matches_restore(
+        &self,
+        tx: &mut TxHandle,
+        claim: &RestoreClaim,
+    ) -> Result<bool, DomainError>;
     async fn find_by_identity(
         &self,
         tx: &mut TxHandle,

@@ -23,6 +23,7 @@ pub struct SecurityPolicyInput {
     pub session_idle_ttl_seconds: Option<i64>,
     pub session_absolute_ttl_seconds: Option<i64>,
     pub otp_max_attempts: Option<i64>,
+    pub otp_intake_capacity: Option<i64>,
     pub subject_rate_limit: Option<RateLimitInput>,
     pub origin_rate_limit: Option<RateLimitInput>,
     pub rp_id: Option<String>,
@@ -58,6 +59,7 @@ pub struct SecurityPolicy {
     session_idle_ttl: Duration,
     session_absolute_ttl: Duration,
     otp_max_attempts: NonZeroU64,
+    otp_intake_capacity: std::num::NonZeroU32,
     subject_rate_limit: RateLimit,
     origin_rate_limit: RateLimit,
     rp_id: String,
@@ -79,6 +81,11 @@ impl TryFrom<SecurityPolicyInput> for SecurityPolicy {
             session_idle_ttl: duration(input.session_idle_ttl_seconds)?,
             session_absolute_ttl: duration(input.session_absolute_ttl_seconds)?,
             otp_max_attempts: positive(input.otp_max_attempts)?,
+            otp_intake_capacity: input
+                .otp_intake_capacity
+                .and_then(|value| u32::try_from(value).ok())
+                .and_then(std::num::NonZeroU32::new)
+                .ok_or_else(invalid)?,
             subject_rate_limit: rate_limit(input.subject_rate_limit)?,
             origin_rate_limit: rate_limit(input.origin_rate_limit)?,
             rp_id,
@@ -92,6 +99,11 @@ impl TryFrom<SecurityPolicyInput> for SecurityPolicy {
 }
 
 impl SecurityPolicy {
+    #[must_use]
+    pub const fn otp_intake_capacity(&self) -> std::num::NonZeroU32 {
+        self.otp_intake_capacity
+    }
+
     #[must_use]
     pub const fn otp_ttl(&self) -> Duration {
         self.otp_ttl
@@ -222,6 +234,7 @@ mod tests {
             session_idle_ttl_seconds: Some(300),
             session_absolute_ttl_seconds: Some(900),
             otp_max_attempts: Some(3),
+            otp_intake_capacity: Some(16),
             subject_rate_limit: Some(RateLimitInput {
                 max_attempts: Some(5),
                 window_seconds: Some(60),
@@ -233,6 +246,24 @@ mod tests {
             rp_id: Some("console.example.test".into()),
             origin: Some("https://console.example.test".into()),
         }
+    }
+
+    #[test]
+    fn otp_intake_capacity_is_explicit_and_bounded() {
+        for value in [None, Some(0), Some(-1), Some(i64::from(u32::MAX) + 1)] {
+            let mut input = fixture();
+            input.otp_intake_capacity = value;
+            assert!(SecurityPolicy::try_from(input).is_err());
+        }
+        let mut input = fixture();
+        input.otp_intake_capacity = Some(7);
+        assert_eq!(
+            SecurityPolicy::try_from(input)
+                .unwrap()
+                .otp_intake_capacity()
+                .get(),
+            7
+        );
     }
 
     #[test]

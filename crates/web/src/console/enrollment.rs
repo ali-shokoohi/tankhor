@@ -8,8 +8,7 @@ use admin::{
             BeginTotpEnrollmentInput, FinishPasskeyEnrollment, FinishPasskeyEnrollmentInput,
             FinishTotpEnrollment, FinishTotpEnrollmentInput,
         },
-        get_enrollment::{EnrollmentFactor, GetEnrollment, GetEnrollmentInput},
-        verify_admin_otp::PrimaryProof,
+        get_enrollment::{EnrollmentFactor, GetEnrollment},
     },
     domain::{
         admin_state::{EnrollmentPurpose, SecurityEpoch},
@@ -48,9 +47,9 @@ use crate::{
 
 #[derive(Debug, Deserialize)]
 struct EnrollmentQuery {
-    target: AdminId,
-    session: SessionId,
-    epoch: u64,
+    target: Option<AdminId>,
+    session: Option<SessionId>,
+    epoch: Option<u64>,
     purpose: String,
     lang: Option<String>,
     theme: Option<String>,
@@ -104,37 +103,32 @@ async fn handle_enrollment(
                 kernel::error::DomainError::unauthorised(ErrorCode::AuthenticationRequired)
             })?;
         let browser = SecretBytes::new(browser.as_bytes().to_vec());
-        let browser_digest = services
-            .authenticator
-            .token_digest(TokenPurpose::Browser, browser.clone())
-            .await?;
-        (GetEnrollment {
+        let (view, binding) = (GetEnrollment {
             uow: services.uow.as_ref(),
             admins: services.admins.as_ref(),
             sessions: services.sessions.as_ref(),
             authenticator: services.authenticator.as_ref(),
             clock: services.clock.as_ref(),
         })
-        .execute(GetEnrollmentInput {
-            proof: PrimaryProof {
-                token: SecretBytes::new(proof.as_bytes().to_vec()),
-                binding: AuthBinding {
-                    target: query.target,
-                    browser: browser_digest,
-                    session: query.session,
-                    purpose: AuthPurpose::Enrollment(purpose),
-                    stage: AuthStage::PrimaryVerified,
-                    epoch: SecurityEpoch::new(query.epoch),
-                    credential_revision: None,
-                },
-            },
+        .execute_browser(
+            SecretBytes::new(proof.as_bytes().to_vec()),
             browser,
-        })
-        .await
+            purpose,
+        )
+        .await?;
+        if query.target.is_some_and(|x| x != binding.target)
+            || query.session.is_some_and(|x| x != binding.session)
+            || query.epoch.is_some_and(|x| x != binding.epoch.value())
+        {
+            return Err(kernel::error::DomainError::unauthorised(
+                ErrorCode::AuthenticationRequired,
+            ));
+        }
+        Ok((view, binding))
     }
     .await;
     match result {
-        Ok(view) => {
+        Ok((view, binding)) => {
             let catalog = ConsoleCatalog::load_authoritative();
             let Ok(catalog) = catalog else {
                 return enrollment_error(locale, StatusCode::INTERNAL_SERVER_ERROR);
@@ -158,8 +152,8 @@ async fn handle_enrollment(
                 passkey: text("enrollment-passkey"),
                 totp: text("enrollment-totp"),
                 target: view.target,
-                session: query.session,
-                epoch: query.epoch,
+                session: binding.session,
+                epoch: binding.epoch.value(),
                 purpose: query.purpose.clone(),
                 passkey_available: view.factors.contains(&EnrollmentFactor::Passkey),
                 totp_available: view.factors.contains(&EnrollmentFactor::Totp),

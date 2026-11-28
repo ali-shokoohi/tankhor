@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 
 use tokio::net::TcpListener;
 
-use crate::composition::{CompositionError, compose_access, compose_foundation};
+use crate::composition::{CompositionError, compose_console};
 use crate::config::{AppConfig, ConfigError};
 use crate::foundation::{FoundationError, build_foundation_router};
 use crate::transport_policy::{TransportPolicy, TransportPolicyError};
@@ -50,6 +50,14 @@ pub enum ServeError {
     Io(#[from] io::Error),
 }
 
+fn bind_address() -> Result<SocketAddr, ServeError> {
+    let value = std::env::var(ENV_HTTP_BIND).unwrap_or_else(|_| DEFAULT_HTTP_BIND.to_owned());
+    value
+        .trim()
+        .parse()
+        .map_err(|_| ServeError::InvalidBindAddress { value })
+}
+
 /// Validates environment configuration before acquiring any sockets or resources, then binds
 /// and runs the foundational HTTP server until `SIGINT` / `SIGTERM`.
 ///
@@ -60,19 +68,68 @@ pub enum ServeError {
 pub async fn run_from_env() -> Result<(), ServeError> {
     // 1. Validate environment & adapter mode FIRST (rejects production + fake before any socket/DB).
     let config = AppConfig::from_env()?;
+    config.check_restore_gate()?;
     let transport_policy = TransportPolicy::from_env()?;
-    let bind_raw = std::env::var(ENV_HTTP_BIND).unwrap_or_else(|_| DEFAULT_HTTP_BIND.to_owned());
-    let bind_addr: SocketAddr = bind_raw
-        .trim()
-        .parse()
-        .map_err(|_| ServeError::InvalidBindAddress { value: bind_raw })?;
+    let bind_addr = bind_address()?;
     let configured_origin = std::env::var(ENV_HTTP_ORIGIN).ok();
+    let fixture = std::env::var_os("TANKHOR_LOCAL_FIXTURE");
+    let trusted_peers = std::env::var_os("TANKHOR_TRUSTED_PROXY_IPS");
+    let ingress = if config.environment() == crate::config::RuntimeEnvironment::Production {
+        Some(
+            trusted_peers
+                .as_deref()
+                .and_then(|v| v.to_str())
+                .and_then(web::console::request_context::TrustedProxyPeers::parse)
+                .ok_or(CompositionError::InvalidAccessConfiguration)?,
+        )
+    } else if trusted_peers.is_some() {
+        return Err(CompositionError::InvalidAccessConfiguration.into());
+    } else {
+        None
+    };
 
     // 2. Compose application-wide adapters (no external connections in fake mode).
-    let composition = compose_foundation(&config)?;
-    let access = compose_access(&config)?;
+    let (composition, access) = if let Some(fixture) = &fixture {
+        if (fixture != "enrolled-totp" && fixture != "pending-passkey")
+            || config.environment() != crate::config::RuntimeEnvironment::Development
+            || config.adapter_mode() != crate::config::AdapterMode::Fake
+            || !bind_addr.ip().is_loopback()
+            || configured_origin.is_some()
+        {
+            return Err(CompositionError::InvalidAccessConfiguration.into());
+        }
+        #[cfg(feature = "dev-fakes")]
+        {
+            let operator = std::env::var("TANKHOR_FIXTURE_OPERATOR_ID")
+                .ok()
+                .and_then(|id| id.parse().ok())
+                .ok_or(CompositionError::InvalidAccessConfiguration)?;
+            crate::composition::compose_enrolled_fixture(operator, fixture == "enrolled-totp")
+                .await?
+        }
+        #[cfg(not(feature = "dev-fakes"))]
+        return Err(CompositionError::FakeAdaptersNotCompiled.into());
+    } else {
+        compose_console(&config)?
+    };
 
-    // 3. Bind listener and derive expected origin if not explicitly provided.
+    let services = access.services();
+    let configured_origin = if config.adapter_mode() == crate::config::AdapterMode::Real {
+        let canonical = services.policy.origin();
+        if configured_origin
+            .as_deref()
+            .is_some_and(|other| other != canonical)
+        {
+            return Err(CompositionError::InvalidAccessConfiguration.into());
+        }
+        Some(canonical.to_owned())
+    } else if fixture.as_deref() == Some(std::ffi::OsStr::new("pending-passkey")) {
+        Some(services.policy.origin().to_owned())
+    } else {
+        configured_origin
+    };
+
+    // Only local fake mode derives a development origin from its listener.
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     let expected_origin = configured_origin
@@ -84,21 +141,76 @@ pub async fn run_from_env() -> Result<(), ServeError> {
         transport_policy,
         &expected_origin,
         composition.health_probe(),
-        access.services(),
+        services.clone(),
     )?;
 
     // Announce bound address and flush stdout immediately so process supervisors/tests observe readiness.
+    let router = match ingress {
+        Some(peers) => router.layer(axum::middleware::from_fn_with_state(
+            peers,
+            web::console::request_context::require_ingress,
+        )),
+        None => router,
+    };
     {
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "TANKHOR_LISTENING {local_addr}")?;
         stdout.flush()?;
     }
 
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let server = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal());
+    #[cfg(feature = "dev-fakes")]
+    if config.adapter_mode() == crate::config::AdapterMode::Fake {
+        tokio::select! {
+            result = server => result?,
+            result = pump_local_intents(&services, std::env::var_os("TANKHOR_LOCAL_FIXTURE").is_some()) => return result,
+        }
+        return Ok(());
+    }
+    server.await?;
 
     Ok(())
+}
+
+/// In-memory stores cannot be shared with a separate worker process. Supervise
+/// this loop alongside the debug server; neither its creation nor its lifetime
+/// is tied to an HTTP request.
+#[cfg(feature = "dev-fakes")]
+async fn pump_local_intents(
+    s: &web::console::ConsoleServices,
+    announce: bool,
+) -> Result<(), ServeError> {
+    let service = admin::application::request_admin_otp::RequestAdminOtp {
+        uow: &*s.uow,
+        admins: &*s.admins,
+        rates: &*s.rates,
+        otps: &*s.otps,
+        audits: &*s.audit,
+        authenticator: &*s.authenticator,
+        clock: &*s.clock,
+        ids: &*s.ids,
+        primary: &*s.primary_sms,
+        secondary: &*s.secondary_sms,
+        policy: &s.policy,
+    };
+    let mut timer = tokio::time::interval(std::time::Duration::from_millis(100));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        let processed = service
+            .process_one()
+            .await
+            .map_err(|_| io::Error::other("local delivery worker failed"))?;
+        if processed && announce {
+            let mut output = io::stdout().lock();
+            writeln!(output, "TANKHOR_FIXTURE_WORKER_TURN")?;
+            output.flush()?;
+        }
+    }
 }
 
 async fn shutdown_signal() {

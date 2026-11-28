@@ -1,0 +1,38 @@
+name: Release readiness
+on:
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+  release:
+    types: [prereleased]
+permissions:
+  contents: read
+jobs:
+  foundation-browser:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [fake, real]
+        journey: [J5_foundation_safe_change_and_recovery, console_locale_theme_keyboard_and_axe_matrix, no_js_totp_and_no_htmx_management, swagger_initializes_under_strict_csp_without_external_requests]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Prepare guarded browser runner
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          sudo apt-get update && sudo apt-get install -y socat postgresql-client
+          cd e2e
+          npm ci --ignore-scripts
+          PLAYWRIGHT_BROWSERS_PATH=/tmp/opencode/tankhor-pw-browsers npx --no-install playwright install --with-deps chromium --only-shell
+      - name: Foundation browser evidence
+        env:
+          E2E_JOURNEY: ${{ matrix.journey }}
+          SQLX_OFFLINE: 'true'
+        run: python3 e2e/run-backend.py ${{ matrix.backend }}
+  full-product:
+    runs-on: ubuntu-24.04
+    needs: foundation-browser
+    if: always()
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 scripts/check-release-readiness.py

@@ -8,7 +8,7 @@ publish.workspace = true
 [features]
 default = []
 contracts = []
-fakes = ["contracts"]
+fakes = ["contracts", "dep:webauthn-rs", "dep:serde_json"]
 
 [dependencies]
 admin = { path = "../admin" }
@@ -20,6 +20,8 @@ testcontainers-modules.workspace = true
 time.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+webauthn-rs = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 admin = { path = "../admin", features = ["mocks"] }
@@ -30,11 +32,19 @@ name = "fake_bootstrap_admin"
 required-features = ["fakes"]
 
 [[test]]
+name = "fake_restore_authorize_enrollment"
+required-features = ["fakes"]
+
+[[test]]
 name = "fake_get_enrollment"
 required-features = ["fakes"]
 
 [[test]]
 name = "mock_bootstrap_admin"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_restore_authorize_enrollment"
 required-features = ["fakes"]
 
 [[test]]

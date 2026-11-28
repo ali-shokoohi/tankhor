@@ -30,14 +30,13 @@
 
     <section aria-labelledby="draft-form-heading">
       <h2 id="draft-form-heading">{{ draft_heading }}</h2>
-      <form method="post" action="/console/settings/{{ key }}/drafts">
+      <form id="setting-editor" method="post" action="/console/settings/{{ key }}/drafts">
         {% match csrf %}
         {% when Some with (token) %}
         <input type="hidden" name="csrf_token" value="{{ token }}">
         {% when None %}
         {% endmatch %}
-        <input type="hidden" name="lang" value="{{ lang }}">
-        <input type="hidden" name="theme" value="{{ theme }}">
+        <input type="hidden" name="return_to" value="/console/settings/{{ key }}">
         {% match change_id %}
         {% when Some with (cid) %}
         <input type="hidden" name="change" value="{{ cid }}">
@@ -107,6 +106,20 @@
 
         <button type="submit">{{ draft_submit }}</button>
       </form>
+      <div class="tk-preferences-form">
+        <label for="console-locale-select">{{ "language-label"|fluent(lang) }}</label>
+        <select class="tk-control" id="console-locale-select" form="setting-editor" name="lang">
+          <option value="fa" {% if lang == "fa" %}selected{% endif %}>{{ "language-fa"|fluent(lang) }}</option>
+          <option value="en" {% if lang == "en" %}selected{% endif %}>{{ "language-en"|fluent(lang) }}</option>
+        </select>
+        <label for="console-theme-select">{{ "theme-label"|fluent(lang) }}</label>
+        <select class="tk-control" id="console-theme-select" form="setting-editor" name="theme">
+          <option value="light" {% if theme == "light" %}selected{% endif %}>{{ "theme-light"|fluent(lang) }}</option>
+          <option value="dark" {% if theme == "dark" %}selected{% endif %}>{{ "theme-dark"|fluent(lang) }}</option>
+          <option value="system" {% if theme == "system" %}selected{% endif %}>{{ "theme-system"|fluent(lang) }}</option>
+        </select>
+        <button class="tk-button tk-button-secondary" type="submit" form="setting-editor" formaction="/console/preferences" formnovalidate>{{ "preferences-apply"|fluent(lang) }}</button>
+      </div>
     </section>
 
     <section aria-labelledby="history-heading">

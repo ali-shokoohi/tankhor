@@ -154,6 +154,7 @@ impl RealAccessConfig {
             session_idle_ttl_seconds: Some(number("TANKHOR_SESSION_IDLE_TTL_SECONDS")?),
             session_absolute_ttl_seconds: Some(number("TANKHOR_SESSION_ABSOLUTE_TTL_SECONDS")?),
             otp_max_attempts: Some(number("TANKHOR_OTP_MAX_ATTEMPTS")?),
+            otp_intake_capacity: Some(number("TANKHOR_OTP_INTAKE_CAPACITY")?),
             subject_rate_limit: Some(rate("TANKHOR_SUBJECT_RATE")?),
             origin_rate_limit: Some(rate("TANKHOR_ORIGIN_RATE")?),
             rp_id: Some(required("TANKHOR_RP_ID")?),
@@ -194,6 +195,24 @@ pub fn compose_access(config: &AppConfig) -> Result<AccessComposition, Compositi
     }
 }
 
+/// Compose the Console's health probe and management services for one runtime.
+///
+/// # Errors
+/// Rejects incomplete real configuration or unavailable fake adapters.
+pub fn compose_console(
+    config: &AppConfig,
+) -> Result<(FoundationComposition, AccessComposition), CompositionError> {
+    let access = compose_access(config)?;
+    #[cfg(feature = "dev-fakes")]
+    if config.adapter_mode() == AdapterMode::Fake {
+        let health_probe = Arc::new(testkit::fakes::health_probe::FakeHealthProbe::new(
+            access.store().clone(),
+        ));
+        return Ok((FoundationComposition { health_probe }, access));
+    }
+    Ok((compose_foundation(config)?, access))
+}
+
 #[cfg(feature = "dev-fakes")]
 fn debug_fake_policy() -> Result<admin::domain::security_policy::SecurityPolicy, CompositionError> {
     use admin::domain::security_policy::{RateLimitInput, SecurityPolicyInput};
@@ -205,6 +224,7 @@ fn debug_fake_policy() -> Result<admin::domain::security_policy::SecurityPolicy,
         session_idle_ttl_seconds: Some(900),
         session_absolute_ttl_seconds: Some(3600),
         otp_max_attempts: Some(5),
+        otp_intake_capacity: Some(16),
         subject_rate_limit: Some(RateLimitInput {
             max_attempts: Some(5),
             window_seconds: Some(300),
@@ -302,17 +322,24 @@ const FAKE_ACCESS_CATALOG: [&str; 13] = [
 pub fn compose_real_access(
     config: RealAccessConfig,
 ) -> Result<AccessComposition, CompositionError> {
+    let uow = infra_postgres::unit_of_work::PostgresUnitOfWork::connect_lazy(&config.database_url)
+        .map_err(|_| CompositionError::InvalidAccessConfiguration)?;
+    compose_real_access_on(config, uow)
+}
+
+pub(crate) fn compose_real_access_on(
+    config: RealAccessConfig,
+    uow: infra_postgres::unit_of_work::PostgresUnitOfWork,
+) -> Result<AccessComposition, CompositionError> {
     use infra_postgres::{
         admin_credential_repository::PostgresAdminCredentialRepository,
         admin_repository::PostgresAdminRepository, audit_repository::PostgresAuditRepository,
         change_repository::PostgresChangeRepository, flag_repository::PostgresFlagRepository,
         otp_challenge_repository::PostgresOtpChallengeRepository,
         rate_limit_repository::PostgresRateLimitRepository, session_store::PostgresSessionStore,
-        settings_repository::PostgresSettingsRepository, unit_of_work::PostgresUnitOfWork,
+        settings_repository::PostgresSettingsRepository,
     };
 
-    let uow = PostgresUnitOfWork::connect_lazy(&config.database_url)
-        .map_err(|_| CompositionError::InvalidAccessConfiguration)?;
     let authenticator = infra_auth::admin_authenticator::RealAdminAuthenticator::new(
         config.encryption_key,
         &config.key_id,
@@ -372,20 +399,34 @@ pub fn compose_real_access(
 pub fn compose_fake_access(
     policy: admin::domain::security_policy::SecurityPolicy,
 ) -> Result<AccessComposition, CompositionError> {
+    Ok(fake_access_with_clock(
+        policy,
+        Arc::new(testkit::fakes::clock::FixedClock::new(
+            time::OffsetDateTime::UNIX_EPOCH,
+        )),
+        Vec::new(),
+    ))
+}
+
+#[cfg(feature = "dev-fakes")]
+fn fake_access_with_clock(
+    policy: admin::domain::security_policy::SecurityPolicy,
+    clock: Arc<testkit::fakes::clock::FixedClock>,
+    submissions: Vec<admin::ports::otp_challenge_repository::SubmissionCategory>,
+) -> AccessComposition {
     use testkit::fakes::{
         admin_authenticator::FakeAdminAuthenticator,
         admin_credential_repository::FakeAdminCredentialRepository,
         admin_repository::FakeAdminRepository, audit_repository::FakeAuditRepository,
-        change_repository::FakeChangeRepository, clock::FixedClock,
-        flag_repository::FakeFlagRepository, id_generator::SequenceIdGenerator,
-        otp_challenge_repository::FakeOtpChallengeRepository,
+        change_repository::FakeChangeRepository, flag_repository::FakeFlagRepository,
+        id_generator::SequenceIdGenerator, otp_challenge_repository::FakeOtpChallengeRepository,
         rate_limit_repository::FakeRateLimitRepository, session_store::FakeSessionStore,
         settings_repository::FakeSettingsRepository, sms_sender::FakeSmsSender, store::FakeStore,
         unit_of_work::FakeUnitOfWork,
     };
 
     let store = FakeStore::new();
-    Ok(AccessComposition {
+    AccessComposition {
         services: web::console::ConsoleServices {
             uow: Arc::new(FakeUnitOfWork::new(store.clone())),
             admins: Arc::new(FakeAdminRepository::new(store.clone())),
@@ -402,18 +443,26 @@ pub fn compose_fake_access(
                     store.clone(),
                 ),
             ),
-            authenticator: Arc::new(FakeAdminAuthenticator::controlled_fixture()),
-            primary_sms: Arc::new(FakeSmsSender::new(Vec::new())),
+            authenticator: Arc::new(
+                FakeAdminAuthenticator::browser_fixture(policy.rp_id(), policy.origin())
+                    .expect("validated fake fixture RP"),
+            ),
+            primary_sms: Arc::new(FakeSmsSender::new(submissions)),
             secondary_sms: Arc::new(FakeSmsSender::new(Vec::new())),
-            clock: Arc::new(FixedClock::new(time::OffsetDateTime::UNIX_EPOCH)),
+            clock,
             ids: Arc::new(SequenceIdGenerator::new(1)),
             policy: Arc::new(policy),
         },
         backend: BackendGroup::Fake,
         catalog: &FAKE_ACCESS_CATALOG,
         fake_store: Some(store),
-    })
+    }
 }
+
+#[cfg(feature = "dev-fakes")]
+mod local_fixture;
+#[cfg(feature = "dev-fakes")]
+pub(crate) use local_fixture::compose_enrolled_fixture;
 
 /// Fake access composition is unavailable in normal production/release builds.
 ///

@@ -13,6 +13,7 @@ pub mod flags;
 pub mod guard;
 pub mod preferences;
 pub mod publications;
+pub mod request_context;
 pub mod settings;
 
 /// Assemble only delivered US1 routes over one application-service port collection.
@@ -24,6 +25,18 @@ pub fn access_router(
 ) -> axum::Router {
     auth::sign_in_router(Arc::clone(&services.authenticator), catalog, cookies)
         .merge(auth::passkey_bridge_router())
+        .route(
+            "/console/static/dialog.js",
+            axum::routing::get(|| async {
+                (
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "application/javascript; charset=utf-8",
+                    )],
+                    include_str!("../../static/dialog.js"),
+                )
+            }),
+        )
         .merge(auth::request_code_router(
             services.clone(),
             csrf.clone(),
@@ -84,7 +97,17 @@ pub fn access_router(
             cookies,
         ))
         .merge(enrollment::enroll_totp_finish_router(
-            services, csrf, cookies,
+            services.clone(),
+            csrf,
+            cookies,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            request_context::BrowserContextState { services, cookies },
+            request_context::browser_context,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            cookies,
+            guard::console_navigation,
         ))
 }
 
@@ -109,4 +132,8 @@ pub fn registry_router(
         ))
         .merge(changes::change_detail_router(services.clone(), cookies))
         .merge(changes::change_preview_router(services, csrf, cookies))
+        .route_layer(axum::middleware::from_fn_with_state(
+            cookies,
+            guard::console_navigation,
+        ))
 }

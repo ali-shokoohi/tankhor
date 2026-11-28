@@ -31,7 +31,7 @@
         <input type="hidden" name="revision_id" value="{{ revision_id }}">
         <button type="submit" class="console-button">{{ approve_label }}</button>
     </form>
-    <form method="post" action="{{ publish_action }}" class="console-form">
+    <form id="publish-form" method="post" action="{{ publish_action }}" class="console-form">
         <input type="hidden" name="lang" value="{{ lang }}">
         <input type="hidden" name="theme" value="{{ theme }}">
         <input type="hidden" name="viewport" value="{{ viewport }}">
@@ -39,8 +39,17 @@
         <input type="hidden" name="approval_id" value="{{ approval_id }}">
         <input type="hidden" name="revision_id" value="{{ revision_id }}">
         <label><input type="checkbox" name="urgent" value="true" required{% if urgent_checked %} checked{% endif %}> {{ urgent_label }}</label>
-        <button type="submit" class="console-button">{{ publish_label }}</button>
+        <button id="publish-change" type="submit" class="console-button">{{ publish_label }}</button>
     </form>
+    {% if !approval_id.is_empty() %}
+    {% let id = "publication-confirmation" %}
+    {% let return_focus_id = "publish-change" %}
+    {% let title = "publish-dialog-title"|fluent(lang) %}
+    {% let description = "publish-dialog-description"|fluent(lang) %}
+    {% let close_label = "publish-dialog-close"|fluent(lang) %}
+    {% let confirm_label = publish_label %}
+    {% include "dialog.html" %}
+    {% endif %}
     <form method="post" action="{{ schedule_action }}" class="console-form">
         <input type="hidden" name="lang" value="{{ lang }}">
         <input type="hidden" name="theme" value="{{ theme }}">

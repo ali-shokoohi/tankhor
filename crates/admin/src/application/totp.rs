@@ -58,12 +58,38 @@ impl FinishTotp<'_> {
     /// # Errors
     /// Refuses missing primary proof, invalid crypto, stale authority/step, expiry and
     /// audit failure. Unknown commit is never represented as successful authentication.
-    pub async fn execute(
+    pub async fn execute(&self, input: FinishTotpInput) -> Result<CompletedSession, DomainError> {
+        let revision = input.proof.binding.credential_revision;
+        self.finish(input, revision).await
+    }
+
+    /// Verify a browser selection against the locked credential, independently of the
+    /// exact primary-proof binding (which precedes factor selection).
+    /// # Errors
+    /// Also rejects a selection made against a different credential revision.
+    pub async fn execute_selected(
+        &self,
+        input: FinishTotpInput,
+        revision: u64,
+    ) -> Result<CompletedSession, DomainError> {
+        if input
+            .proof
+            .binding
+            .credential_revision
+            .is_some_and(|bound| bound != revision)
+        {
+            return Err(denied());
+        }
+        self.finish(input, Some(revision)).await
+    }
+
+    async fn finish(
         &self,
         mut input: FinishTotpInput,
+        revision: Option<u64>,
     ) -> Result<CompletedSession, DomainError> {
         input.proof.now = self.clock.now().await?;
-        let (admin, credential, pending) = self.snapshot(&input).await?;
+        let (admin, credential, pending) = self.snapshot(&input, revision).await?;
         let CredentialMaterial::Totp { envelope } = credential.material() else {
             return Err(denied());
         };
@@ -158,6 +184,7 @@ impl FinishTotp<'_> {
     async fn snapshot(
         &self,
         input: &FinishTotpInput,
+        revision: Option<u64>,
     ) -> Result<(AdminState, CredentialRecord, PendingView), DomainError> {
         let mut tx = self.uow.begin(TransactionMode::ReadWrite).await?;
         let snapshot = async {
@@ -188,9 +215,10 @@ impl FinishTotp<'_> {
             {
                 return Err(denied());
             }
-            credential
-                .state()
-                .check_current(admin.epoch(), credential.state().revision())?;
+            credential.state().check_current(
+                admin.epoch(),
+                revision.unwrap_or(credential.state().revision()),
+            )?;
             Ok((admin, credential, pending))
         }
         .await;

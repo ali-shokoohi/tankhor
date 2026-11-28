@@ -220,7 +220,7 @@ async fn fake_event_and_rollback() {
         let primary = FakeSmsSender::new(vec![SubmissionCategory::Accepted]);
         let secondary = FakeSmsSender::new(vec![]);
         let policy = otp_policy::policy();
-        RequestAdminOtp {
+        let delivery = RequestAdminOtp {
             uow: &uow,
             admins: &admins,
             rates: &rates,
@@ -232,16 +232,19 @@ async fn fake_event_and_rollback() {
             primary: &primary,
             secondary: &secondary,
             policy: &policy,
-        }
-        .execute(RequestOtp {
-            phone: SecretBytes::new(b"09120000001".to_vec()),
-            browser: BindingDigest::new([7; 32]),
-            origin: BindingDigest::new([8; 32]),
-            purpose: AuthPurpose::SignIn,
-            predecessor: None,
-        })
-        .await
-        .unwrap();
+        };
+        delivery
+            .execute(RequestOtp {
+                phone: SecretBytes::new(b"09120000001".to_vec()),
+                browser: BindingDigest::new([7; 32]),
+                origin: BindingDigest::new([8; 32]),
+                purpose: AuthPurpose::SignIn,
+                predecessor: None,
+            })
+            .await
+            .unwrap();
+        assert!(primary.captured().is_empty());
+        assert!(delivery.process_one().await.unwrap());
         let sms = primary.captured()[0].clone();
         let before = store.try_read_committed().unwrap().admin_otps[&sms.challenge].clone();
         if fail_audit {

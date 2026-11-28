@@ -23,6 +23,12 @@ use testkit::fakes::{
 mod fixture;
 
 #[tokio::test]
+async fn browser_enrollment_locator_validates_owned_live_proof() {
+    for scenario in ["valid", "consumed", "expired", "revoked", "missing"] {
+        drive_at(scenario, true).await;
+    }
+}
+#[tokio::test]
 async fn get_enrollment_refuses_invalid_state_and_returns_safe_choices() {
     for scenario in [
         "valid",
@@ -37,12 +43,12 @@ async fn get_enrollment_refuses_invalid_state_and_returns_safe_choices() {
         "consumed",
         "missing",
     ] {
-        drive(scenario).await;
+        drive_at(scenario, false).await;
     }
 }
 
 #[expect(clippy::too_many_lines)]
-async fn drive(scenario: &str) {
+async fn drive_at(scenario: &str, locate: bool) {
     let store = FakeStore::new();
     let uow = FakeUnitOfWork::new(store.clone());
     let admins = FakeAdminRepository::new(store.clone());
@@ -129,15 +135,24 @@ async fn drive(scenario: &str) {
         },
         browser: browser.clone(),
     };
-    let result = GetEnrollment {
+    let service = GetEnrollment {
         uow: &uow,
         admins: &admins,
         sessions: &sessions,
         authenticator: &crypto,
         clock: &clock,
-    }
-    .execute(input)
-    .await;
+    };
+    let result = if locate {
+        service
+            .execute_browser(proof.clone(), browser.clone(), EnrollmentPurpose::Addition)
+            .await
+            .map(|(view, binding)| {
+                assert_eq!(binding, check.binding);
+                view
+            })
+    } else {
+        service.execute(input).await
+    };
     assert_eq!(result.is_ok(), scenario == "valid", "{scenario}");
     if scenario == "valid" {
         let view = result.unwrap();

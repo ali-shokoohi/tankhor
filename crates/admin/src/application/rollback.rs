@@ -32,6 +32,8 @@ use kernel::{
 #[derive(Debug, Clone)]
 pub struct RollbackInput {
     pub actor: BindingDigest,
+    /// Stable across resubmission of the same rollback form.
+    pub operation: kernel::ids::ChangeId,
     /// The subject to roll back (e.g. "`setting:upload_max_mb`" or "`flag:partner_widget_api`").
     pub subject: String,
     /// The exact historical version to restore.
@@ -119,7 +121,7 @@ impl Rollback<'_> {
                 };
 
             // Create a new attributed draft with the historical value.
-            let change_id = self.ids.next_change_id().await?;
+            let change_id = input.operation;
             let revision_id = self.ids.next_revision_id().await?;
             let draft = ChangeDraft::new(change_id, subject, baseline_version, admin.id())
                 .append_revision(

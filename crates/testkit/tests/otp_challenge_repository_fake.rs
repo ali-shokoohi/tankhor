@@ -19,6 +19,26 @@ struct Harness {
     admins: FakeAdminRepository,
 }
 #[tokio::test]
+async fn terminal_attempt_retention() {
+    let store = FakeStore::new();
+    testkit::contracts::otp_challenge_repository::terminal_attempt_retention_contract(&Harness {
+        uow: FakeUnitOfWork::new(store.clone()),
+        repository: FakeOtpChallengeRepository::new(store.clone()),
+        admins: FakeAdminRepository::new(store),
+    })
+    .await;
+}
+#[tokio::test]
+async fn bounded_intake_without_an_admin() {
+    let store = FakeStore::new();
+    testkit::contracts::otp_challenge_repository::otp_intake_contract(&Harness {
+        uow: FakeUnitOfWork::new(store.clone()),
+        repository: FakeOtpChallengeRepository::new(store.clone()),
+        admins: FakeAdminRepository::new(store),
+    })
+    .await;
+}
+#[tokio::test]
 async fn target_wide_persisted_otp_revocation() {
     let store = FakeStore::new();
     target_wide_otp_revocation_contract(&Harness {

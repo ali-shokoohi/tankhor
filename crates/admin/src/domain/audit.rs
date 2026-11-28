@@ -4,7 +4,8 @@
 use kernel::{
     error::{DomainError, ErrorCode},
     ids::{
-        AdminId, ApprovalId, AuditId, ChangeId, PreviewId, PublicationId, RevisionId, VersionId,
+        AdminId, ApprovalId, AuditId, ChangeId, CoordinatorId, PreviewId, PublicationId,
+        RevisionId, VersionId,
     },
 };
 use std::str::FromStr;
@@ -14,6 +15,7 @@ use time::OffsetDateTime;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
     Admin(AdminId),
+    RecoveryCoordinator(CoordinatorId),
 }
 
 /// Closed event identifiers, extended by their driving workflow tests.
@@ -26,6 +28,8 @@ pub enum AuditAction {
     EnrollmentConfirmed,
     Invited,
     Recovered,
+    RestoreEnrollmentGranted,
+    MaintenanceEnrollmentCompleted,
     Published,
     ScheduledCancelled,
     Scheduled,
@@ -460,7 +464,30 @@ impl TryFrom<AuditInput> for AuditEntry {
             reason: input.reason.ok_or_else(invalid)?,
             metadata: input.metadata,
         };
-        let valid = match (&entry.action, &entry.subject, &entry.metadata) {
+        if !entry.valid_payload() {
+            return Err(invalid());
+        }
+        Ok(entry)
+    }
+}
+
+impl AuditEntry {
+    fn valid_payload(&self) -> bool {
+        match self.actor {
+            Actor::RecoveryCoordinator(_) => {
+                return matches!(
+                    (&self.action, &self.subject, &self.reason, &self.metadata),
+                    (
+                        AuditAction::RestoreEnrollmentGranted,
+                        Subject::Admin(_),
+                        ReasonCode::AdminRecovery,
+                        AuditMetadata::None
+                    )
+                );
+            }
+            Actor::Admin(_) => (),
+        }
+        match (&self.action, &self.subject, &self.metadata) {
             (
                 AuditAction::OtpRequested | AuditAction::PrimaryVerified,
                 Subject::Admin(target),
@@ -470,14 +497,19 @@ impl TryFrom<AuditInput> for AuditEntry {
                 AuditAction::SignedIn | AuditAction::EnrollmentStarted,
                 Subject::Admin(target),
                 AuditMetadata::Factor(_),
-            ) => entry.actor == Actor::Admin(*target) && entry.reason == ReasonCode::Authentication,
+            ) => self.actor == Actor::Admin(*target) && self.reason == ReasonCode::Authentication,
+            (
+                AuditAction::MaintenanceEnrollmentCompleted,
+                Subject::Admin(target),
+                AuditMetadata::Factor(_),
+            ) => self.actor == Actor::Admin(*target) && self.reason == ReasonCode::AdminRecovery,
             (
                 AuditAction::EnrollmentConfirmed,
                 Subject::Admin(target),
                 AuditMetadata::Enrollment { before, after, .. },
             ) => {
-                entry.actor == Actor::Admin(*target)
-                    && entry.reason == ReasonCode::Authentication
+                self.actor == Actor::Admin(*target)
+                    && self.reason == ReasonCode::Authentication
                     && matches!(
                         before,
                         crate::domain::admin_state::Eligibility::Invited
@@ -493,53 +525,49 @@ impl TryFrom<AuditInput> for AuditEntry {
                     after,
                 },
             ) => {
-                entry.actor != Actor::Admin(*target)
-                    && entry.reason == ReasonCode::AdminAddition
+                self.actor != Actor::Admin(*target)
+                    && self.reason == ReasonCode::AdminAddition
                     && *after == crate::domain::admin_state::Eligibility::Invited
             }
             (AuditAction::Recovered, Subject::Admin(_), AuditMetadata::Eligibility { .. }) => {
-                entry.reason == ReasonCode::AdminRecovery
+                self.reason == ReasonCode::AdminRecovery
             }
             (
                 AuditAction::Published | AuditAction::ScheduledCancelled,
                 Subject::Publication(_),
                 AuditMetadata::Scheduled(metadata),
             ) => {
-                entry.actor == Actor::Admin(metadata.scheduler)
-                    && entry.occurred_at == metadata.executed_at
+                self.actor == Actor::Admin(metadata.scheduler)
+                    && self.occurred_at == metadata.executed_at
                     && metadata.executed_at >= metadata.scheduled_at
-                    && entry.reason
-                        == if entry.action == AuditAction::ScheduledCancelled {
+                    && self.reason
+                        == if self.action == AuditAction::ScheduledCancelled {
                             ReasonCode::AdminRevoked
                         } else {
                             ReasonCode::ScheduledPublication
                         }
             }
             (AuditAction::FoundationSeeded, Subject::Admin(system), AuditMetadata::None) => {
-                entry.actor == Actor::Admin(*system) && entry.reason == ReasonCode::FoundationSeed
+                self.actor == Actor::Admin(*system) && self.reason == ReasonCode::FoundationSeed
             }
             (AuditAction::DraftSaved, Subject::Change(_), AuditMetadata::Draft(_)) => {
-                entry.reason == ReasonCode::DraftChange
+                self.reason == ReasonCode::DraftChange
             }
             (AuditAction::Previewed, Subject::Change(_), AuditMetadata::Preview(_)) => {
-                entry.reason == ReasonCode::PreviewAssessment
+                self.reason == ReasonCode::PreviewAssessment
             }
             (AuditAction::Approved, Subject::Change(_), AuditMetadata::Approval(_)) => {
-                entry.reason == ReasonCode::ChangeApproval
+                self.reason == ReasonCode::ChangeApproval
             }
             (AuditAction::Scheduled, Subject::Change(_), AuditMetadata::Schedule(metadata)) => {
-                entry.reason == ReasonCode::ChangeScheduled
+                self.reason == ReasonCode::ChangeScheduled
                     && AuditZone::parse(metadata.scheduled_at.zone().to_owned()).is_ok()
             }
             (AuditAction::RollbackCreated, Subject::Change(_), AuditMetadata::Rollback(_)) => {
-                entry.reason == ReasonCode::RollbackCreated
+                self.reason == ReasonCode::RollbackCreated
             }
             _ => false,
-        };
-        if !valid {
-            return Err(invalid());
         }
-        Ok(entry)
     }
 }
 
@@ -737,6 +765,7 @@ impl AuditReadEntry {
         evidence: ScheduleEvidence,
     ) -> Result<Self, DomainError> {
         if input.action != Some(AuditAction::Scheduled)
+            || !matches!(input.actor, Some(Actor::Admin(_)))
             || !matches!(input.subject, Some(Subject::Change(_)))
             || input.reason != Some(ReasonCode::ChangeScheduled)
         {
@@ -798,6 +827,88 @@ mod tests {
             occurred_at: Some(OffsetDateTime::UNIX_EPOCH),
             reason: Some(ReasonCode::Authentication),
             metadata: AuditMetadata::Factor(Factor::Passkey),
+        }
+    }
+
+    #[test]
+    fn maintenance_completion_records_only_a_self_attributed_recovery_factor() {
+        let completed = AuditInput {
+            action: Some(AuditAction::MaintenanceEnrollmentCompleted),
+            reason: Some(ReasonCode::AdminRecovery),
+            ..fixture()
+        };
+        assert!(AuditEntry::try_from(completed.clone()).is_ok());
+        for invalid in [
+            AuditInput {
+                actor: Some(Actor::Admin(admin(2))),
+                ..completed.clone()
+            },
+            AuditInput {
+                reason: Some(ReasonCode::Authentication),
+                ..completed.clone()
+            },
+            AuditInput {
+                metadata: AuditMetadata::None,
+                ..completed.clone()
+            },
+            AuditInput {
+                metadata: AuditMetadata::Enrollment {
+                    before: crate::domain::admin_state::Eligibility::Deactivated,
+                    after: crate::domain::admin_state::Eligibility::Active,
+                    factor: Factor::Totp,
+                },
+                ..completed
+            },
+        ] {
+            assert!(AuditEntry::try_from(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn restore_enrollment_grant_requires_coordinator_admin_subject_recovery_reason_and_no_metadata()
+    {
+        let coordinator =
+            Actor::RecoveryCoordinator("019a53a0-0000-7000-8000-000000000001".parse().unwrap());
+        let grant = AuditInput {
+            actor: Some(coordinator),
+            action: Some(AuditAction::RestoreEnrollmentGranted),
+            reason: Some(ReasonCode::AdminRecovery),
+            metadata: AuditMetadata::None,
+            ..fixture()
+        };
+        assert_eq!(
+            AuditEntry::try_from(grant.clone()).unwrap().actor(),
+            coordinator
+        );
+        for invalid in [
+            AuditInput {
+                actor: fixture().actor,
+                ..grant.clone()
+            },
+            AuditInput {
+                subject: Some(Subject::Publication(
+                    "019a53a0-0000-7000-8000-000000000002".parse().unwrap(),
+                )),
+                ..grant.clone()
+            },
+            AuditInput {
+                reason: fixture().reason,
+                ..grant.clone()
+            },
+            AuditInput {
+                metadata: fixture().metadata,
+                ..grant.clone()
+            },
+            AuditInput {
+                action: Some(AuditAction::Recovered),
+                metadata: AuditMetadata::Eligibility {
+                    before: true,
+                    after: false,
+                },
+                ..grant
+            },
+        ] {
+            assert!(AuditEntry::try_from(invalid).is_err());
         }
     }
 

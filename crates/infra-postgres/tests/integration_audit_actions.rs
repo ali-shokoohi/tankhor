@@ -76,7 +76,7 @@ async fn foundation_actions_have_complete_attributed_audit(
         .unwrap();
     uow.commit(tx).await.unwrap();
     assert_eq!(page.entries, inventory);
-    assert_eq!(page.entries.len(), 15);
+    assert_eq!(page.entries.len(), 17);
     assert!(page.next.is_none());
     for entry in &page.entries {
         assert_ne!(entry.id(), entry.event_key());
@@ -112,5 +112,24 @@ async fn foundation_actions_have_complete_attributed_audit(
     );
     assert!(cancellation.metadata().approver().is_some());
 
+    check_maintenance_sql_constraint(uow.pool()).await;
+
     database.close().await;
+}
+
+async fn check_maintenance_sql_constraint(pool: &sqlx::PgPool) {
+    for (actor, reason, factor, after) in [
+        ("admin", "authentication", Some("totp"), None),
+        ("recovery_coordinator", "admin_recovery", Some("totp"), None),
+        ("admin", "admin_recovery", None, None),
+        ("admin", "admin_recovery", Some("totp"), Some("active")),
+    ] {
+        let err = sqlx::query("INSERT INTO audit_log(id,event_key,actor_id,subject_id,actor_type,subject_type,action,occurred_at,reason_code,factor,after_eligibility)
+            SELECT gen_random_uuid(),gen_random_uuid(),actor_id,subject_id,$1,'admin','maintenance_enrollment_completed',occurred_at,$2,$3,$4 FROM audit_log WHERE action='maintenance_enrollment_completed'")
+            .bind(actor).bind(reason).bind(factor).bind(after).execute(pool).await.unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().constraint(),
+            Some("audit_log_actor_action_check")
+        );
+    }
 }

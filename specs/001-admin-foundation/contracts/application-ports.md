@@ -287,3 +287,27 @@ IDE runs; no global environment mutation or production fixture wiring is permitt
 Checked-query adapter completion includes metadata preparation against the current migrated
 isolated schema: sqlx metadata prepared and offline check passes before green. Final
 workspace freshness checking is additional assurance, never deferred initial preparation.
+
+## 7. Operator-side restore evidence: `TankhorRestoreConsumption/v1`
+
+The **independent Recovery Coordinator** is the sole issuer. It may sign only after confirming (1) durable, first-writer-wins reservation of this approval in the authoritative WORM journal, then (2) committed consumption of that same approval and reservation in the Recovery Registry. An uncertain, missing or conflicting result at either step precludes issuance. The operator's original approval is a different document signed with a different key.
+
+**Wire representation.** Supply two separate byte strings: the payload and a detached, raw 64-byte Ed25519 signature. Sign the payload directly (pure Ed25519, no external prehash, prefix, wrapper or trailing newline). The payload is exactly the UTF-8 RFC 8785 canonical encoding of one flat JSON object. Reject invalid UTF-8, BOM, duplicate decoded member names, missing or extra members, wrong types, trailing data and noncanonical input. Parse without losing duplicate-name evidence, canonicalize with a conforming implementation, and require byte-for-byte equality with the supplied payload. Every field below is required exactly once. Values are JSON strings except for the two times.
+
+| Field | Encoding and meaning |
+|---|---|
+| `statement_type` | Exact literal `TankhorRestoreConsumption/v1` (signed domain separator). |
+| `claim` | Exact literal `worm-reservation-confirmed-then-registry-consumption-committed`. This is an assertion about the **order of confirmations**, not the presence of two IDs. |
+| `issuer`, `key_id` | Separate ASCII labels matching `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` in full. Both must match the pinned coordinator configuration. |
+| `approval_id`, `target_id`, `restore_generation`, `database_instance`, `registry_consumption_id` | Non-nil UUID strings, lowercase hex, canonical `8-4-4-4-12` spelling. Respectively identify the original approval, named administrator, independent restore generation, application database instance, and confirmed registry consumption. |
+| `approval_sha256` | 64 lowercase hex digits: SHA-256 of the **exact original approval payload bytes covered by the operator's detached signature**. Exclude that signature and any transport framing. Never parse and reserialize the approval to compute this digest. |
+| `identity_binding` | 64 lowercase hex digits encoding the independently assigned 32-byte opaque identity binding for this approved administrator. Compare to the Security Owner's expected binding; neither a plaintext phone number nor an ordinary hash of one is an identity check. |
+| `scope` | Exact literal `fresh-factor-enrollment`. |
+| `journal_reservation_id`, `journal_version` | Each is unpadded RFC 4648 base64url of the nonempty opaque identifier bytes, respectively the reservation within the trusted journal and its immutable version. Decode strictly and require exact re-encoding. The journal namespace is pinned externally; neither value selects an endpoint. |
+| `issued_at`, `expires_at` | JSON integers in `[0, 9007199254740991]`, UTC Unix seconds. Require `issued_at < expires_at` and `issued_at <= now < expires_at`, using a trusted clock. |
+
+**Verification boundary.** The Security Owner supplies the dedicated Ed25519 coordinator public key (SubjectPublicKeyInfo PEM), issuer and key ID, trusted journal namespace, and expected transaction bindings through protected recovery configuration independent of the request and both restore domains. Compare the approval ID/digest, target/identity binding, generation, database, scope, reservation ID/version and consumption ID to independently supplied expected values. Comparisons are exact, without case folding, trimming, normalization or coercion. Never use an incoming identifier to select a path, key or network resource. An operator approval key is not a coordinator key.
+
+Reject absent evidence before invoking any verifier, storage or downstream processing. Missing trust inputs, schema or context mismatch, invalid signature, invalid time and verifier/tool failure all fail closed. OpenSSL `pkeyutl` may verify the signature over the canonical payload using the pinned key; it is not a JSON canonicalizer. The isolated verifier must check RFC 8785 known-answer bytes independently of any signing round trip.
+
+Success authenticates the coordinator's statement locally. It neither observes either external commit nor establishes one-time presentation: the same signature may verify again during its validity interval. No grant, session, database mutation or gate transition follows from local verification alone.

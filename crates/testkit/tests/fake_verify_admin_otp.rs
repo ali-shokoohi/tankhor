@@ -2,7 +2,7 @@
 use admin::{
     application::{
         request_admin_otp::{RequestAdminOtp, RequestOtp},
-        verify_admin_otp::{VerifyAdminOtp, VerifyOtp},
+        verify_admin_otp::{BrowserVerifyOtp, VerifyAdminOtp, VerifyOtp},
     },
     domain::{
         admin_state::{AdminState, Eligibility, SecurityEpoch},
@@ -31,11 +31,20 @@ use time::{Duration, OffsetDateTime};
 mod otp_policy;
 
 #[tokio::test]
+async fn primary_proof_is_browser_bound_and_one_use() {
+    exercise_verification(false).await;
+}
+
+#[tokio::test]
+async fn browser_primary_verification_needs_no_client_challenge_and_rejects_replay() {
+    exercise_verification(true).await;
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "independent fixtures for security refusal matrix and one-use proof"
 )]
-async fn primary_proof_is_browser_bound_and_one_use() {
+async fn exercise_verification(browser_form: bool) {
     for scenario in [
         "valid",
         "wrong_browser",
@@ -68,7 +77,7 @@ async fn primary_proof_is_browser_bound_and_one_use() {
         let policy = otp_policy::policy();
         let primary = FakeSmsSender::new(vec![SubmissionCategory::Accepted]);
         let secondary = FakeSmsSender::new(vec![]);
-        RequestAdminOtp {
+        let delivery = RequestAdminOtp {
             uow: &uow,
             admins: &admins,
             rates: &rates,
@@ -80,16 +89,19 @@ async fn primary_proof_is_browser_bound_and_one_use() {
             primary: &primary,
             secondary: &secondary,
             policy: &policy,
-        }
-        .execute(RequestOtp {
-            phone: SecretBytes::new(b"09120000001".to_vec()),
-            browser: BindingDigest::new([7; 32]),
-            origin: BindingDigest::new([8; 32]),
-            purpose: AuthPurpose::SignIn,
-            predecessor: None,
-        })
-        .await
-        .unwrap();
+        };
+        delivery
+            .execute(RequestOtp {
+                phone: SecretBytes::new(b"09120000001".to_vec()),
+                browser: BindingDigest::new([7; 32]),
+                origin: BindingDigest::new([8; 32]),
+                purpose: AuthPurpose::SignIn,
+                predecessor: None,
+            })
+            .await
+            .unwrap();
+        assert!(primary.captured().is_empty());
+        assert!(delivery.process_one().await.unwrap());
         let sms = primary.captured()[0].clone();
         if scenario == "expired" {
             clock.advance(Duration::MINUTE);
@@ -151,15 +163,25 @@ async fn primary_proof_is_browser_bound_and_one_use() {
             request.code = sms.code;
         }
         let unknown_uow = FakeUnitOfWork::new(store.clone()).fail_next_commit_unknown();
-        let result = if scenario == "unknown_commit" {
-            VerifyAdminOtp {
-                uow: &unknown_uow,
-                ..service
-            }
-            .execute(request.clone())
-            .await
+        let verifier = VerifyAdminOtp {
+            uow: if scenario == "unknown_commit" {
+                &unknown_uow
+            } else {
+                &uow
+            },
+            ..service
+        };
+        let browser_request = BrowserVerifyOtp {
+            phone: request.phone.clone(),
+            code: request.code.clone(),
+            browser: request.browser.clone(),
+            origin: request.origin.clone(),
+            purpose: request.purpose,
+        };
+        let result = if browser_form {
+            verifier.execute_browser(browser_request.clone()).await
         } else {
-            service.execute(request.clone()).await
+            verifier.execute(request.clone()).await
         };
         assert!(
             store
@@ -205,7 +227,12 @@ async fn primary_proof_is_browser_bound_and_one_use() {
         assert!(sessions.consume_pending(&mut tx, check).await.is_err());
         uow.commit(tx).await.unwrap();
         assert!(
-            service.execute(request).await.is_err(),
+            (if browser_form {
+                service.execute_browser(browser_request).await
+            } else {
+                service.execute(request).await
+            })
+            .is_err(),
             "OTP replay cannot create another proof"
         );
         assert_eq!(store.try_read_committed().unwrap().admin_pending.len(), 1);

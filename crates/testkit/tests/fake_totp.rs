@@ -23,9 +23,64 @@ use testkit::fakes::{
 #[path = "support/totp_fixture.rs"]
 mod fixture;
 
+#[tokio::test]
+async fn factor_choices_refuse_foreign_browser_and_expired_proof() {
+    use admin::application::factor_choices::GetFactorChoices;
+    let store = FakeStore::new();
+    let proof = fixture::check();
+    store.seed(|state| {
+        state.admins.insert(fixture::admin().id(), fixture::admin());
+        state.admin_credentials.insert(
+            fixture::credential_id(),
+            fixture::credential(fixture::secret("private-envelope")),
+        );
+        state
+            .admin_pending
+            .insert(*proof.reference.as_bytes(), fixture::pending());
+    });
+    let clock = FixedClock::new(fixture::now());
+    let service = GetFactorChoices {
+        uow: &FakeUnitOfWork::new(store.clone()),
+        sessions: &FakeSessionStore::new(store.clone()),
+        credentials: &FakeAdminCredentialRepository::new(store.clone()),
+        clock: &clock,
+    };
+    assert!(
+        service
+            .execute(proof.reference.clone(), BindingDigest::new([99; 32]))
+            .await
+            .is_err()
+    );
+    let view = service
+        .execute(proof.reference.clone(), proof.binding.browser.clone())
+        .await
+        .unwrap();
+    assert_eq!(view.choices[0].id, fixture::credential_id());
+    assert_eq!(
+        view.choices[0].kind,
+        admin::domain::credential_state::CredentialKind::Totp
+    );
+    assert_eq!(view.proof.binding, proof.binding);
+    clock.advance(time::Duration::MINUTE);
+    assert!(
+        service
+            .execute(proof.reference, proof.binding.browser)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .try_read_committed()
+            .unwrap()
+            .admin_sessions
+            .is_empty()
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Success,
+    Rotated,
     Invalid,
     Expired,
     WrongBrowser,
@@ -79,6 +134,13 @@ async fn drive(outcome: Outcome) {
         .totp_fixture(&enrollment.envelope, fixture::now())
         .unwrap();
     let mut credential = fixture::credential(enrollment.envelope);
+    if outcome == Outcome::Rotated {
+        let mut state = credential.state().clone();
+        state
+            .advance_revision(fixture::admin().epoch(), 1, 2)
+            .unwrap();
+        credential = CredentialRecord::new(state, credential.material().clone()).unwrap();
+    }
     if outcome == Outcome::Revoked {
         let mut state = credential.state().clone();
         state.revoke(fixture::now());
@@ -191,7 +253,11 @@ async fn drive(outcome: Outcome) {
         ids: &ids,
         policy: &policy,
     };
-    let result = service.execute(input.clone()).await;
+    let result = if outcome == Outcome::Rotated {
+        service.execute_selected(input.clone(), 1).await
+    } else {
+        service.execute(input.clone()).await
+    };
     assert_eq!(result.is_ok(), outcome == Outcome::Success, "{outcome:?}");
     let after = store.try_read_committed().unwrap();
     if outcome == Outcome::Success {
@@ -251,6 +317,10 @@ async fn drive(outcome: Outcome) {
     }
     let safe_error = DomainError::unauthorised(ErrorCode::AuthenticationRequired);
     assert!(!format!("{safe_error:?}").contains("654321"));
+}
+#[tokio::test]
+async fn rotated_totp_selection_cannot_create_a_session() {
+    drive(Outcome::Rotated).await;
 }
 #[tokio::test]
 async fn enrolled_totp_works_with_independent_fresh_primary_proof() {

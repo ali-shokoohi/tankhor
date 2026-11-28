@@ -25,6 +25,45 @@ use std::sync::{Arc, Mutex};
 mod fixture;
 
 #[tokio::test]
+async fn maintenance_begin_refuses_ordinary_authority_before_reading_or_consuming_proof() {
+    let store = StoreId::new();
+    let mut uow = MockUnitOfWork::new();
+    uow.expect_begin()
+        .once()
+        .returning(move |mode| Ok(TxHandle::new(store, mode, ())));
+    uow.expect_rollback()
+        .once()
+        .returning(move |mut tx| tx.take::<()>(store));
+    let mut admins = MockAdminRepository::new();
+    admins
+        .expect_get()
+        .once()
+        .returning(|_, _| Ok(Some(fixture::target(true))));
+    let mut clock = MockClock::new();
+    clock.expect_now().returning(|| Ok(fixture::now()));
+    let begin = BeginPasskeyEnrollment {
+        uow: &uow,
+        admins: &admins,
+        sessions: &MockSessionStore::new(),
+        audit: &MockAuditRepository::new(),
+        authenticator: &MockAdminAuthenticator::new(),
+        clock: &clock,
+        ids: &MockIdGenerator::new(),
+        policy: &fixture::policy(),
+    };
+    assert_eq!(
+        begin
+            .begin_maintenance(BeginPasskeyEnrollmentInput {
+                proof: fixture::check()
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        ErrorCode::AuthenticationRequired
+    );
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "strict begin-enrollment port sequence and rollback scenarios"
@@ -83,7 +122,9 @@ async fn passkey_enrollment_authorization_is_not_console_access_port_interaction
             .expect_read_pending()
             .times(if authorized { 2 } else { 0 })
             .returning(move |_, check| {
-                assert_eq!(check, fixture::check());
+                let mut expected = fixture::check();
+                expected.now += time::Duration::nanoseconds(789);
+                assert_eq!(check, expected);
                 log.lock().unwrap().push("proof");
                 fixture::pending().view(&check, &fixture::target(true))
             });
@@ -92,7 +133,9 @@ async fn passkey_enrollment_authorization_is_not_console_access_port_interaction
             .expect_consume_pending()
             .times(usize::from(authorized))
             .returning(move |_, check| {
-                assert_eq!(check, fixture::check());
+                let mut expected = fixture::check();
+                expected.now += time::Duration::nanoseconds(789);
+                assert_eq!(check, expected);
                 log.lock().unwrap().push("consume");
                 Ok(())
             });
@@ -126,6 +169,11 @@ async fn passkey_enrollment_authorization_is_not_console_access_port_interaction
                 assert_eq!(request.origin, "https://console.example.test");
                 assert_eq!(request.context.binding.stage, AuthStage::Passkey);
                 assert!(request.context.credential.is_some());
+                assert_eq!(
+                    request.context.created_at,
+                    fixture::now(),
+                    "seal only storage-representable ceremony times"
+                );
                 log.lock().unwrap().push("crypto");
                 Ok(PasskeyChallenge {
                     public_options: fixture::secret("public-options"),
@@ -158,7 +206,9 @@ async fn passkey_enrollment_authorization_is_not_console_access_port_interaction
                 }
             });
         let mut clock = MockClock::new();
-        clock.expect_now().returning(|| Ok(fixture::now()));
+        clock
+            .expect_now()
+            .returning(|| Ok(fixture::now() + time::Duration::nanoseconds(789)));
         let mut ids = MockIdGenerator::new();
         ids.expect_next_credential_id()
             .times(usize::from(authorized))

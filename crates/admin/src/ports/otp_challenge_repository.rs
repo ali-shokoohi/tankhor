@@ -8,6 +8,20 @@ use kernel::{
 };
 use time::OffsetDateTime;
 
+/// Pre-eligibility request. The envelope contains only the canonical recipient.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtpIntent {
+    pub context: super::admin_authenticator::OtpIntakeContext,
+    pub recipient_envelope: crate::domain::secrets::SecretBytes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    Stored,
+    Coalesced,
+    Full,
+}
+
 /// Safe transport outcome only: neither delivery nor identity verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmissionCategory {
@@ -15,6 +29,12 @@ pub enum SubmissionCategory {
     Rejected,
     Unavailable,
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProviderSlot {
+    Primary,
+    Fallback,
 }
 
 /// Conditional snapshot and complete binding, without a raw OTP or identity.
@@ -35,6 +55,60 @@ pub struct OtpCheck {
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait::async_trait]
 pub trait OtpChallengeRepository: Send + Sync {
+    /// Reserve one provider submission for a live challenge before external I/O.
+    async fn begin_attempt(
+        &self,
+        tx: &mut TxHandle,
+        id: ChallengeId,
+        slot: ProviderSlot,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError>;
+    /// Finalize only an existing attempt; late completions cannot recreate records.
+    async fn finish_attempt(
+        &self,
+        tx: &mut TxHandle,
+        id: ChallengeId,
+        slot: ProviderSlot,
+        result: SubmissionCategory,
+        now: OffsetDateTime,
+    ) -> Result<(), DomainError>;
+    /// Unlink due operational outcomes in a bounded transaction.
+    async fn clean_delivery(
+        &self,
+        tx: &mut TxHandle,
+        now: OffsetDateTime,
+        batch: std::num::NonZeroU32,
+    ) -> Result<u32, DomainError>;
+    /// Discover one live candidate without granting permission to send.
+    async fn next_intent(
+        &self,
+        tx: &mut TxHandle,
+        now: OffsetDateTime,
+    ) -> Result<Option<OtpIntent>, DomainError>;
+    /// Remove a live candidate in the caller's issuance transaction. Only a
+    /// confirmed commit of that transaction can consume the send permit.
+    async fn take_live_intent(
+        &self,
+        tx: &mut TxHandle,
+        work: ChallengeId,
+        now: OffsetDateTime,
+    ) -> Result<bool, DomainError>;
+    /// Atomically bound outstanding work and coalesce equivalent pending requests
+    /// without refreshing their expiry. The caller owns the transaction.
+    async fn admit(
+        &self,
+        tx: &mut TxHandle,
+        intent: OtpIntent,
+        capacity: std::num::NonZeroU32,
+    ) -> Result<Admission, DomainError>;
+    /// Resolve the unique nonterminal head for an independently verified binding.
+    /// Expired/exhausted heads remain discoverable for budget-preserving resends.
+    /// Ambiguous bindings fail closed; verification still checks time and attempts.
+    async fn find_pending_by_binding(
+        &self,
+        tx: &mut TxHandle,
+        binding: OtpBinding,
+    ) -> Result<Option<ChallengeId>, DomainError>;
     /// Invalidate all persisted pending challenges for this target, across browser,
     /// purpose and epoch bindings, in the caller transaction. Idempotent; preserve
     /// terminal history, challenge heads, failure counts and rate-limit budgets.

@@ -58,7 +58,19 @@ impl TryFrom<&CeremonyContext> for TotpCredentialBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtpIntakeContext {
+    pub work: ChallengeId,
+    pub identity: IdentityDigest,
+    pub browser: BindingDigest,
+    pub purpose: crate::domain::auth_state::AuthPurpose,
+    pub predecessor: Option<ChallengeId>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtectionContext {
+    OtpRecipient(OtpIntakeContext),
     Identity(AdminId),
     Ceremony(CeremonyContext),
 }
@@ -132,6 +144,12 @@ pub struct TotpCheck {
 #[cfg_attr(any(test, feature = "mocks"), mockall::automock)]
 #[async_trait::async_trait]
 pub trait AdminAuthenticator: Send + Sync {
+    /// Keyed, domain-separated abuse-limit identity from a trusted transport peer.
+    /// Raw IP addresses must never be persisted or logged by the caller.
+    async fn network_origin_digest(
+        &self,
+        peer: std::net::IpAddr,
+    ) -> Result<BindingDigest, DomainError>;
     async fn identity_digest(
         &self,
         canonical_phone: SecretBytes,

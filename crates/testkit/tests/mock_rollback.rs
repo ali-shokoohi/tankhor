@@ -99,9 +99,7 @@ fn setup_settings() -> MockSettingsRepository {
 
 fn setup_ids() -> MockIdGenerator {
     let mut ids = MockIdGenerator::new();
-    ids.expect_next_change_id()
-        .once()
-        .returning(|| Ok(fixture::id(70)));
+    ids.expect_next_change_id().never();
     ids.expect_next_revision_id()
         .once()
         .returning(|| Ok(fixture::id(71)));
@@ -145,6 +143,7 @@ async fn rollback_appends_a_draft_and_audit_without_rewriting_history() {
     };
 
     let input = RollbackInput {
+        operation: fixture::id(70),
         actor: fixture::digest(),
         subject: "setting:upload_max_mb".to_owned(),
         historical_version: historical_version_id().to_string(),
@@ -192,6 +191,7 @@ async fn audit_rollback_has_complete_safe_fields_once() {
     };
 
     let input = RollbackInput {
+        operation: fixture::id(70),
         actor: fixture::digest(),
         subject: "setting:upload_max_mb".to_owned(),
         historical_version: historical_version_id().to_string(),

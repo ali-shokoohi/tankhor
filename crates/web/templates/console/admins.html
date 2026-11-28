@@ -13,7 +13,16 @@
 </form>
 {% endif %}
 {% if admins.is_empty() %}<p>{{ empty }}</p>{% else %}
-<ul>{% for admin in admins %}<li><code dir="ltr">{{ admin }}</code></li>{% endfor %}</ul>
+<ul>{% for admin in admins %}<li><code dir="ltr">{{ admin.id }}</code>
+{% if admin.recoverable %}{% if let Some(token) = csrf %}
+<form method="post" action="/console/admins/recover">
+  <input type="hidden" name="csrf_token" value="{{ token }}">
+  <input type="hidden" name="target" value="{{ admin.id }}">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <input type="hidden" name="theme" value="{{ theme }}">
+  <button type="submit">{{ "admin-recover-submit"|fluent(lang) }}</button>
+</form>{% endif %}{% endif %}
+</li>{% endfor %}</ul>
 {% endif %}
 </main></body>
 </html>

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM admin_otp_delivery_work WHERE identity_digest=$1 AND browser_digest=$2 AND purpose=$3 AND predecessor IS NOT DISTINCT FROM $4::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "admin_otp_delivery_work",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7e6f3fa60da2dd0d891452c4877fc1b165023222c43c13971febea2b06b068a8"
+}

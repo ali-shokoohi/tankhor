@@ -33,6 +33,7 @@ pub struct WorkerComposition {
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
     backend: BackendGroup,
+    delivery: Option<web::console::ConsoleServices>,
     real_uow: Option<infra_postgres::unit_of_work::PostgresUnitOfWork>,
     #[cfg(feature = "dev-fakes")]
     fake_store: Option<testkit::fakes::store::FakeStore>,
@@ -62,7 +63,24 @@ impl WorkerComposition {
 
             capabilities: admin::domain::flag_readiness::CapabilityEvidenceSource::registered(),
         };
-        ScheduledWorker::new(Box::new(service)).run_once().await
+        let publications = ScheduledWorker::new(Box::new(service)).run_once().await?;
+        if let Some(s) = &self.delivery {
+            let otp = admin::application::request_admin_otp::RequestAdminOtp {
+                uow: &*s.uow,
+                admins: &*s.admins,
+                rates: &*s.rates,
+                otps: &*s.otps,
+                audits: &*s.audit,
+                authenticator: &*s.authenticator,
+                clock: &*s.clock,
+                ids: &*s.ids,
+                primary: &*s.primary_sms,
+                secondary: &*s.secondary_sms,
+                policy: &s.policy,
+            };
+            otp.process_one().await?;
+        }
+        Ok(publications)
     }
 
     /// Verifies restricted runtime credentials before executing real work.
@@ -107,7 +125,19 @@ pub fn compose_worker(config: &AppConfig) -> Result<WorkerComposition, Compositi
                 .ok()
                 .filter(|value| !value.is_empty())
                 .ok_or(CompositionError::InvalidAccessConfiguration)?;
-            compose_real_worker(&database_url)
+            let mut worker = compose_real_worker(&database_url)?;
+            let uow = worker
+                .real_uow
+                .clone()
+                .ok_or(CompositionError::InvalidAccessConfiguration)?;
+            worker.delivery = Some(
+                crate::composition::compose_real_access_on(
+                    crate::composition::RealAccessConfig::from_env()?,
+                    uow,
+                )?
+                .services(),
+            );
+            Ok(worker)
         }
         crate::config::AdapterMode::Fake => compose_fake_worker(),
     }
@@ -138,6 +168,7 @@ pub fn compose_real_worker(database_url: &str) -> Result<WorkerComposition, Comp
         clock: Arc::new(infra_system::clock::SystemClock::new()),
         ids: Arc::new(infra_system::id_generator::SystemIdGenerator::new()),
         backend: BackendGroup::Real,
+        delivery: None,
         real_uow: Some(uow),
         #[cfg(feature = "dev-fakes")]
         fake_store: None,
@@ -173,6 +204,7 @@ pub fn compose_fake_worker() -> Result<WorkerComposition, CompositionError> {
         )),
         ids: Arc::new(SequenceIdGenerator::new(100)),
         backend: BackendGroup::Fake,
+        delivery: None,
         real_uow: None,
         fake_store: Some(store),
     })
@@ -200,6 +232,7 @@ pub enum WorkerError {
 /// Returns configuration, composition, role-verification, or due-work selection failures.
 pub async fn run_from_env() -> Result<(), WorkerError> {
     let config = AppConfig::from_env()?;
+    config.check_restore_gate()?;
     let composition = compose_worker(&config)?;
     composition.verify_runtime_role().await?;
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));

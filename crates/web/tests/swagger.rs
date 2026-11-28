@@ -7,8 +7,28 @@ use serde_json::Value;
 use testkit::fakes::health_probe::FakeHealthProbe;
 use testkit::fakes::store::FakeStore;
 use tower::ServiceExt;
-use web::api::docs::build_api_and_docs_router;
+use web::api::docs::{build_api_and_docs_router, swagger_docs_router};
 use web::api::openapi::SchemaAccessPolicy;
+
+#[tokio::test]
+async fn swagger_initializer_uses_layout_without_inline_svg_styles() {
+    let response = swagger_docs_router(SchemaAccessPolicy::NonProductionOpen)
+        .oneshot(
+            Request::get("/api/docs/swagger-initializer.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let js = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    assert!(
+        std::str::from_utf8(&js)
+            .unwrap()
+            .contains(r#""layout": "BaseLayout""#),
+        "Swagger must initialize without the standalone topbar's inline SVG stylesheet"
+    );
+}
 
 #[tokio::test]
 #[expect(

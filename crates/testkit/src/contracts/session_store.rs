@@ -72,7 +72,9 @@ fn pending(n: u8, target: u8, stage: AuthStage) -> (PendingRecord, PendingCheck)
         target: admin(target),
         browser: digest(201),
         session: session_id(202),
-        purpose: if target == 3 {
+        purpose: if target == 4 {
+            AuthPurpose::Maintenance([4; 16])
+        } else if target == 3 {
             AuthPurpose::Enrollment(EnrollmentPurpose::Recovery)
         } else {
             AuthPurpose::SignIn
@@ -91,7 +93,7 @@ fn pending(n: u8, target: u8, stage: AuthStage) -> (PendingRecord, PendingCheck)
     .unwrap();
     let verification = (stage != AuthStage::PrimaryVerified)
         .then(|| SecretBytes::new(b"synthetic-verifier-envelope".to_vec()));
-    let provisioning = (target == 3 && stage == AuthStage::Totp)
+    let provisioning = (matches!(target, 3 | 4) && stage == AuthStage::Totp)
         .then(|| SecretBytes::new(b"synthetic-provisioning-envelope".to_vec()));
     (
         PendingRecord::new(digest(n), auth, verification, provisioning).unwrap(),
@@ -113,6 +115,131 @@ pub async fn session_store_contract<H: SessionStoreContractHarness>(h: &H) {
     verify_races(h).await;
     verify_recovery(h).await;
     verify_handles(h).await;
+    verify_maintenance(h).await;
+}
+
+async fn verify_maintenance<H: SessionStoreContractHarness>(h: &H) {
+    let mut tx = h.uow().begin(TransactionMode::ReadWrite).await.unwrap();
+    let target = admin(4);
+    h.admins()
+        .invite(
+            &mut tx,
+            AdminState::new(target, Eligibility::Deactivated, epoch()),
+            IdentityDigest::new([4; 32]),
+        )
+        .await
+        .unwrap();
+    let (primary, proof) = pending(121, 4, AuthStage::PrimaryVerified);
+    let (totp, check) = pending(122, 4, AuthStage::Totp);
+    let sessions = h.sessions();
+    assert!(
+        sessions
+            .create_pending(&mut tx, primary.clone())
+            .await
+            .is_err()
+    );
+    let grant = admin::ports::admin_repository::RestoreClaim {
+        approval: [4; 16],
+        generation: [5; 16],
+        database: [6; 16],
+        consumption: [7; 16],
+        target,
+        identity: [8; 32],
+        digest: [9; 32],
+        coordinator: "019a53a0-0000-7000-8000-000000000007".parse().unwrap(),
+        issued_at: now(),
+        expires_at: now() + Duration::MINUTE,
+    };
+    h.admins()
+        .reserve_restore(
+            &mut tx,
+            &grant,
+            "019a53a0-0000-7000-8000-000000000090".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    sessions.create_pending(&mut tx, primary).await.unwrap();
+    sessions.create_pending(&mut tx, totp).await.unwrap();
+    assert_eq!(
+        sessions
+            .primary_binding(
+                &mut tx,
+                proof.reference.clone(),
+                proof.binding.browser.clone(),
+                proof.binding.purpose,
+                now()
+            )
+            .await
+            .unwrap(),
+        proof.binding
+    );
+    assert_eq!(
+        sessions
+            .read_pending(&mut tx, check.clone())
+            .await
+            .unwrap()
+            .state
+            .binding(),
+        &check.binding
+    );
+    for purpose in [
+        AuthPurpose::SignIn,
+        AuthPurpose::Enrollment(EnrollmentPurpose::Recovery),
+        AuthPurpose::Maintenance([5; 16]),
+    ] {
+        let mut wrong = check.clone();
+        wrong.binding.purpose = purpose;
+        assert!(sessions.consume_pending(&mut tx, wrong).await.is_err());
+    }
+    let mut expired = check.clone();
+    expired.now = grant.expires_at;
+    assert!(
+        sessions
+            .present_provisioning(&mut tx, expired)
+            .await
+            .is_err()
+    );
+    h.admins()
+        .consume_restore_grant(&mut tx, grant.approval, target, now())
+        .await
+        .unwrap();
+    assert_spent(sessions, &mut tx, proof, check).await;
+    h.uow().rollback(tx).await.unwrap();
+}
+
+async fn assert_spent(
+    sessions: &impl SessionStore,
+    tx: &mut TxHandle,
+    proof: PendingCheck,
+    check: PendingCheck,
+) {
+    assert!(
+        sessions
+            .primary_binding(
+                tx,
+                proof.reference,
+                proof.binding.browser,
+                proof.binding.purpose,
+                now()
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        sessions
+            .verification_state(tx, check.clone())
+            .await
+            .is_err()
+    );
+    assert!(sessions.read_pending(tx, check.clone()).await.is_err());
+    assert!(
+        sessions
+            .present_provisioning(tx, check.clone())
+            .await
+            .is_err()
+    );
+    assert!(sessions.supersede_pending(tx, check.clone()).await.is_err());
+    assert!(sessions.consume_pending(tx, check).await.is_err());
 }
 
 async fn seed<H: SessionStoreContractHarness>(h: &H) {
@@ -271,6 +398,7 @@ async fn verify_pending<H: SessionStoreContractHarness>(h: &H) {
             .await
             .unwrap();
         assert_eq!(view.reference, check.reference);
+        verify_primary_locator(h, &mut tx, &check, stage).await;
         assert_eq!(view.state, record.state().clone());
         assert!(!format!("{view:?}").contains("synthetic-"));
         assert!(!format!("{record:?}").contains("synthetic-"));
@@ -296,6 +424,18 @@ async fn verify_pending<H: SessionStoreContractHarness>(h: &H) {
             .consume_pending(&mut tx, check.clone())
             .await
             .unwrap();
+        assert!(
+            h.sessions()
+                .primary_binding(
+                    &mut tx,
+                    check.reference.clone(),
+                    check.binding.browser.clone(),
+                    check.binding.purpose,
+                    check.now
+                )
+                .await
+                .is_err()
+        );
         assert!(
             h.sessions()
                 .consume_pending(&mut tx, check.clone())
@@ -346,6 +486,62 @@ async fn verify_wrong_pending<H: SessionStoreContractHarness>(
                 .is_err()
         );
         assert!(h.sessions().present_provisioning(tx, wrong).await.is_err());
+    }
+}
+
+async fn verify_primary_locator<H: SessionStoreContractHarness>(
+    h: &H,
+    tx: &mut TxHandle,
+    check: &PendingCheck,
+    stage: AuthStage,
+) {
+    let load = h
+        .sessions()
+        .primary_binding(
+            tx,
+            check.reference.clone(),
+            check.binding.browser.clone(),
+            AuthPurpose::SignIn,
+            check.now,
+        )
+        .await;
+    if stage == AuthStage::PrimaryVerified {
+        assert_eq!(load.unwrap(), check.binding);
+    } else {
+        assert!(load.is_err());
+    }
+    for (reference, browser, purpose, instant) in [
+        (
+            digest(199),
+            check.binding.browser.clone(),
+            AuthPurpose::SignIn,
+            now(),
+        ),
+        (
+            check.reference.clone(),
+            digest(199),
+            AuthPurpose::SignIn,
+            now(),
+        ),
+        (
+            check.reference.clone(),
+            check.binding.browser.clone(),
+            AuthPurpose::Enrollment(EnrollmentPurpose::Addition),
+            now(),
+        ),
+        (
+            check.reference.clone(),
+            check.binding.browser.clone(),
+            AuthPurpose::SignIn,
+            now() + Duration::minutes(2),
+        ),
+    ] {
+        assert!(
+            h.sessions()
+                .primary_binding(tx, reference, browser, purpose, instant)
+                .await
+                .is_err()
+        );
     }
 }
 

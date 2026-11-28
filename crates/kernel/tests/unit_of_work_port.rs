@@ -9,6 +9,44 @@ struct SampleBackendTx {
 #[derive(Debug)]
 struct OtherBackendTx;
 
+#[test]
+fn rejected_borrows_and_takes_preserve_the_owned_transaction() {
+    let owner = StoreId::default();
+    let foreign = StoreId::default();
+    let payload = String::from("synthetic-private-transaction-canary");
+    let mut tx = TxHandle::new(owner, TransactionMode::ReadWrite, payload.clone());
+    tx.require_writable().unwrap();
+    assert!(!format!("{tx:?}").contains(&payload));
+    assert_eq!(
+        tx.downcast_ref::<String>(foreign).unwrap_err().code(),
+        ErrorCode::ForeignTransactionHandle
+    );
+    assert_eq!(
+        tx.downcast_ref::<OtherBackendTx>(owner).unwrap_err().code(),
+        ErrorCode::ForeignTransactionHandle
+    );
+    assert_eq!(
+        tx.take::<String>(foreign).unwrap_err().code(),
+        ErrorCode::ForeignTransactionHandle
+    );
+    assert_eq!(
+        tx.take::<OtherBackendTx>(owner).unwrap_err().code(),
+        ErrorCode::ForeignTransactionHandle
+    );
+    assert_eq!(tx.downcast_ref::<String>(owner).unwrap(), &payload);
+    assert_eq!(tx.take::<String>(owner).unwrap(), payload);
+    assert!(tx.is_finished());
+    for error in [
+        tx.require_writable().unwrap_err(),
+        tx.downcast_ref::<String>(owner).unwrap_err(),
+        tx.downcast_mut::<String>(owner).unwrap_err(),
+        tx.take::<String>(owner).unwrap_err(),
+    ] {
+        assert_eq!(error.code(), ErrorCode::FinishedTransactionHandle);
+        assert_eq!(error.category(), ErrorCategory::InvalidHandle);
+    }
+}
+
 fn assert_uow_automock_above_async_trait() {
     let trait_source = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),

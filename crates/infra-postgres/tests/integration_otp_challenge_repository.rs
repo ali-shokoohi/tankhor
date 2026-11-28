@@ -72,6 +72,9 @@ async fn otp_challenge_repository_contract_postgres(
     };
 
     otp_challenge_repository_contract(&harness).await;
+    testkit::contracts::otp_challenge_repository::otp_intake_contract(&harness).await;
+    testkit::contracts::otp_challenge_repository::terminal_attempt_retention_contract(&harness)
+        .await;
 
     harness.uow.pool().close().await;
     harness.foreign_uow.pool().close().await;
