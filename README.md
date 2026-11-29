@@ -14,18 +14,39 @@ Tankhor is a Persian-first product for Iranian shoppers and clothing sellers. Th
 
 ## Quick start
 
-**To see the Console**, use a debug build with the in-memory backend. Run this from the repository root with the [pinned Rust toolchain](rust-toolchain.toml) installed. The first build needs access to the locked Cargo dependencies or a populated local cache.
+### Sign in to the local Console (manual walkthrough)
+
+Run the following from the repository root with the [pinned Rust toolchain](rust-toolchain.toml). The first build needs the locked Cargo dependencies. This **development-only, loopback** fixture seeds the registry and enrolls a synthetic administrator with a test authenticator. No PostgreSQL, real phone, SMS provider or authenticator app is needed. If another fake server is using port 8080, stop it first; stopping it discards its in-memory data.
+
+**Terminal 1:** start the server and leave it running. Wait for `TANKHOR_LISTENING 127.0.0.1:8080`.
 
 ```sh
 SQLX_OFFLINE=true TANKHOR_ENV=development TANKHOR_ADAPTERS=fake \
+TANKHOR_LOCAL_FIXTURE=enrolled-totp \
+TANKHOR_FIXTURE_OPERATOR_ID=019a53a0-0000-7000-8000-000000000099 \
 TANKHOR_HTTP_BIND=127.0.0.1:8080 \
 TANKHOR_HTTP_MAX_BODY_BYTES=65536 TANKHOR_HTTP_MAX_INFLIGHT=16 \
 cargo run --locked -p app --features dev-fakes -- serve
 ```
 
-Open **<http://127.0.0.1:8080/console>** after the process prints `TANKHOR_LISTENING`. This mode needs no PostgreSQL, object store or SMS account. Its store starts unseeded, so `GET /api/v1/health` returning **503** is expected: the listener is up, but the registry is not ready. There is no default administrator password. Stop the process with `Ctrl+C`; its in-memory state is discarded.
+**Terminal 2:** from the same repository root, print the synthetic phone number from the [fixture that enrolls the admin](crates/app/src/composition/local_fixture.rs). Copy the whole number, including `+`.
 
-**To exercise authenticated management**, use the guarded browser journey instead. Follow the [browser prerequisites](.opencode/skills/tankhor-browser-fixtures/SKILL.md) first: the runner uses Linux network namespaces, the pinned Playwright Chromium shell and local synthetic SMS. The `real` project also requires Docker and the PostgreSQL fixture tools.
+```sh
+grep -oP 'let phone = SecretBytes::new\(b"\K\+[0-9]+' crates/app/src/composition/local_fixture.rs
+```
+
+1. Open [admin sign-in in Persian](http://127.0.0.1:8080/console/sign-in?lang=fa) or [English](http://127.0.0.1:8080/console/sign-in?lang=en). Use `127.0.0.1:8080` throughout. `/console` is the shell, not the sign-in form or a dashboard.
+2. Enter the fixture phone and request a code **once**. On the next form, enter **the same phone again** and the six ASCII digits `987002`. This is the first manual SMS code after a fresh `enrolled-totp` start: setup already used `987001`. A newly issued code advances the sequence; no SMS is sent to a real phone.
+3. On the separate authenticator form, enter `654322`. Do not enter this in the SMS field. These values are only for the fresh local fixture, not production credentials.
+4. If you land on **Administrators / مدیران**, sign-in succeeded. The UUID below the invitation form is a listed admin ID, not another login code. Inviting anyone is optional. In the **same browser**, open [Settings](http://127.0.0.1:8080/console/settings?lang=fa), [Flags](http://127.0.0.1:8080/console/flags?lang=fa), or [Audit](http://127.0.0.1:8080/console/audit?lang=fa). Try saving a draft for `upload_max_mb`: the live value stays unchanged until the reviewed draft is approved and published.
+
+**If sign-in fails:** a `401` on a protected page before sign-in is expected. A `403` on a form submission does not by itself mean a temporary ban: open a fresh sign-in page in a private window on the exact origin above, rather than resubmitting an old form or switching to `localhost`. Type the codes as six digits without spaces or hidden direction marks. If you need to replay the exact first-login sequence after repeated requests, restart the fixture **only if it is OK to lose its data**, then start with a fresh sign-in page.
+
+**Shell only:** omit both `TANKHOR_LOCAL_FIXTURE` and `TANKHOR_FIXTURE_OPERATOR_ID` to run the unseeded fake. It has no pre-enrolled administrator, and `/api/v1/health` returning `503` is expected in that mode. Do not expose either fake mode outside loopback or use it for persistent management.
+
+### Run the automated browser journey
+
+To exercise the same management flows automatically, use the guarded browser runner. Follow the [browser prerequisites](.opencode/skills/tankhor-browser-fixtures/SKILL.md) first: the runner uses Linux network namespaces, the pinned Playwright Chromium shell and local synthetic SMS. The `real` project also requires Docker and the PostgreSQL fixture tools.
 
 ```sh
 E2E_JOURNEY=J5_foundation_safe_change_and_recovery python3 e2e/run-backend.py fake
