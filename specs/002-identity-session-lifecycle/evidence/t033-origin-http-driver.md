@@ -1,0 +1,3 @@
+# T033 — HTTP origin matrix driver
+
+Revision `059f977421dfe4f858b07c23c675ade2958625be` plus worktree. FR-IDN-05/06, AC-IDN-1/2 (002 handoff), SC-01/02. `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo nextest run --locked -p web --test identity_origin_http` returned 101, E0433 for `web::identity::signin` and E0432 for `identity::application::services`. One registered test, zero executed; intended compile-only RED. The driver follows rendered forms and captured synthetic SMS, with eleven typed variants in each rendering mode. Both test destinations and the counted save live in the HTTP driver. No delivered downstream screen or browser acceptance is established.

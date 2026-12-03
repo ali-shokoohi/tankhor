@@ -1,5 +1,14 @@
 import { test as base, expect } from '@playwright/test';
-import { withConsole, type ConsoleFixture } from './backend';
+import { withConsole, withIdentity, withRestore, type ConsoleFixture, type IdentityFixture, type IdentityOutcomes, type RestoreFixture } from './backend';
+
+export const identityTest = base.extend<{ identityApp: IdentityFixture; identityOutcomes: IdentityOutcomes }>({
+  identityOutcomes: [{ primary: 'accepted', secondary: 'accepted' }, { option: true }],
+  identityApp: async ({ identityOutcomes }, use, info) => withIdentity(info.project.name, identityOutcomes, use),
+});
+
+export const restoreTest = base.extend<{ identityApp: RestoreFixture }>({
+  identityApp: async ({}, use, info) => withRestore(info.project.name, use),
+});
 
 // Each test gets its own authenticator; Chromium performs the credential operations.
 export const test = base.extend<{ virtualAuthenticator: void; consoleApp: ConsoleFixture; fakeEligibility: 'pending-passkey'|'enrolled-totp' }>({

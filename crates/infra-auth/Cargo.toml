@@ -12,6 +12,7 @@ workspace = true
 admin = { path = "../admin" }
 aes-gcm.workspace = true
 async-trait.workspace = true
+identity = { path = "../identity" }
 kernel = { path = "../kernel" }
 rand.workspace = true
 serde.workspace = true

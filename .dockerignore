@@ -1,4 +1,6 @@
 .git/
+**/Dockerfile*
+.dockerignore
 target/
 **/node_modules/
 .env

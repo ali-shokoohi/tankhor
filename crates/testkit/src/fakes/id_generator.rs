@@ -4,8 +4,9 @@ use std::sync::Mutex;
 
 use kernel::error::{DomainError, ErrorCode};
 use kernel::ids::{
-    AdminId, ApprovalId, AuditId, ChallengeId, ChangeId, CredentialId, PreviewId, PublicationId,
-    RevisionId, SessionId, VersionId,
+    AccountId, AdminId, ApprovalId, AuditId, ChallengeId, ChangeId, CredentialId,
+    DeletionRequestId, PreviewId, PublicationId, RevisionId, SessionId, UserChallengeId,
+    UserSessionId, VersionId,
 };
 use kernel::ports::id_generator::IdGenerator;
 use uuid::Uuid;
@@ -138,5 +139,25 @@ impl IdGenerator for SequenceIdGenerator {
     async fn next_audit_id(&self) -> Result<AuditId, DomainError> {
         let raw = self.allocate_raw()?;
         AuditId::try_new(raw).map_err(|_| DomainError::unavailable(ErrorCode::SourceExhausted))
+    }
+
+    async fn next_account_id(&self) -> Result<AccountId, DomainError> {
+        AccountId::try_new(self.allocate_raw()?)
+            .map_err(|_| DomainError::unavailable(ErrorCode::SourceExhausted))
+    }
+
+    async fn next_user_session_id(&self) -> Result<UserSessionId, DomainError> {
+        UserSessionId::try_new(self.allocate_raw()?)
+            .map_err(|_| DomainError::unavailable(ErrorCode::SourceExhausted))
+    }
+
+    async fn next_user_challenge_id(&self) -> Result<UserChallengeId, DomainError> {
+        UserChallengeId::try_new(self.allocate_raw()?)
+            .map_err(|_| DomainError::unavailable(ErrorCode::SourceExhausted))
+    }
+
+    async fn next_deletion_request_id(&self) -> Result<DeletionRequestId, DomainError> {
+        DeletionRequestId::try_new(self.allocate_raw()?)
+            .map_err(|_| DomainError::unavailable(ErrorCode::SourceExhausted))
     }
 }

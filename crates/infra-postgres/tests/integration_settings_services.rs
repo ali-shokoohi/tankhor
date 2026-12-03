@@ -31,6 +31,11 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use testkit::fixtures::database::FixtureDatabase;
 use tokio::sync::Barrier;
 
+#[tokio::test]
+async fn coordinated_ids_delegate_identity_allocations_without_revision_barrier() {
+    settings::assert_coordinated_identity_allocations().await;
+}
+
 #[sqlx::test(migrator = "infra_postgres::MIGRATOR")]
 async fn registry_seed_and_draft_commit_with_audit_or_not_at_all(
     admin_pool_options: PgPoolOptions,

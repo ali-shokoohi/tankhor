@@ -9,8 +9,9 @@
 
 use crate::error::DomainError;
 use crate::ids::{
-    AdminId, ApprovalId, AuditId, ChallengeId, ChangeId, CredentialId, PreviewId, PublicationId,
-    RevisionId, SessionId, VersionId,
+    AccountId, AdminId, ApprovalId, AuditId, ChallengeId, ChangeId, CredentialId,
+    DeletionRequestId, PreviewId, PublicationId, RevisionId, SessionId, UserChallengeId,
+    UserSessionId, VersionId,
 };
 
 /// Asynchronous source of checked `UUIDv7` identifiers supplied by the composition root or fixture.
@@ -39,4 +40,12 @@ pub trait IdGenerator: Send + Sync {
     async fn next_version_id(&self) -> Result<VersionId, DomainError>;
     /// Allocate a fresh [`AuditId`].
     async fn next_audit_id(&self) -> Result<AuditId, DomainError>;
+    /// Allocate a fresh end-user account ID.
+    async fn next_account_id(&self) -> Result<AccountId, DomainError>;
+    /// Allocate a fresh end-user session ID (not its bearer).
+    async fn next_user_session_id(&self) -> Result<UserSessionId, DomainError>;
+    /// Allocate a fresh end-user challenge ID.
+    async fn next_user_challenge_id(&self) -> Result<UserChallengeId, DomainError>;
+    /// Allocate a fresh deletion request ID.
+    async fn next_deletion_request_id(&self) -> Result<DeletionRequestId, DomainError>;
 }

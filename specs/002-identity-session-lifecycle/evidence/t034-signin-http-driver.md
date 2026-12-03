@@ -1,0 +1,3 @@
+# T034 — sign-in HTTP drivers
+
+Revision `059f977421dfe4f858b07c23c675ade2958625be` plus worktree. FR-IDN-03–08 and AC-IDN-6. `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo nextest run --locked -p web --test identity_signin_http` returned 101 with E0433 for the absent identity web module and E0432 for its absent service collection. Four registered, zero executed; intended compile-only RED. The drivers check rendered forms in both modes, rotation, status and same-origin POST refusal, trusted network input, controlled-clock retry and verification errors, and a sanitized structural snapshot (no form values or cookie contents).

@@ -5,7 +5,10 @@
 
 use std::collections::HashSet;
 
-use kernel::ports::id_generator::IdGenerator;
+use kernel::{
+    ids::{AccountId, DeletionRequestId, UserChallengeId, UserSessionId},
+    ports::id_generator::IdGenerator,
+};
 use uuid::Version;
 
 /// Execute the shared [`IdGenerator`] contract against any adapter implementation.
@@ -62,5 +65,24 @@ pub async fn id_generator_contract(generator: &impl IdGenerator) {
             seen.insert(raw),
             "every generated identifier allocation must be unique"
         );
+    }
+    for _ in 0..2 {
+        let account: AccountId = generator.next_account_id().await.unwrap();
+        let session: UserSessionId = generator.next_user_session_id().await.unwrap();
+        let challenge: UserChallengeId = generator.next_user_challenge_id().await.unwrap();
+        let deletion: DeletionRequestId = generator.next_deletion_request_id().await.unwrap();
+        for raw in [
+            account.as_uuid(),
+            session.as_uuid(),
+            challenge.as_uuid(),
+            deletion.as_uuid(),
+        ] {
+            assert_eq!(raw.get_version(), Some(Version::SortRand));
+            assert_eq!(raw.get_variant(), uuid::Variant::RFC4122);
+            assert!(
+                seen.insert(raw),
+                "user IDs must be unique across allocations and kinds"
+            );
+        }
     }
 }

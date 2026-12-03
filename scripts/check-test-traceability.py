@@ -13,6 +13,7 @@ import re
 import subprocess
 import json
 import tomllib
+from collections import defaultdict
 
 TASK = re.compile(r"^- \[([ Xx])\] T(\d{3}) (.+)$", re.MULTILINE)
 TASK_ID = re.compile(r"T(\d{3})(?:[–-]T?(\d{3}))?")
@@ -97,6 +98,8 @@ TEST = r'#\[(?:\w+::)?test(?:\([^\]]*\))?\]\s*(?:#\[(?!ignore)[^\]]*\]\s*)*(?:as
 
 def check(root, feature, mode):
     root, feature = Path(root), Path(feature)
+    if feature.name == '002-identity-session-lifecycle':
+        return check_identity(root, feature, mode)
     text = (feature / "tasks.md").read_text()
     records = [(int(number), state.lower() == "x", description)
                for state, number, description in TASK.findall(text)]
@@ -174,6 +177,169 @@ def check(root, feature, mode):
             errors.extend(check_port(root, cells[0].split(" / ")[0], links, tasks))
     if mode == "final":
         errors.extend(check_graphs(root))
+    return errors
+
+
+IDENTITY_REFERENCE = re.compile(r'\b(?:FR-IDN-\d{2}|AC-IDN-\d+|SC-\d{2})\b')
+IDENTITY_PORTS = {
+    'AccountRepository': ('account_repository_contract', 18, ('infra-postgres',)),
+    'OtpRepository': ('otp_repository_contract', 18, ('infra-postgres',)),
+    'SessionRepository': ('identity_session_repository_contract', 18, ('infra-postgres',)),
+    'OriginRepository': ('origin_repository_contract', 18, ('infra-postgres',)),
+    'RateLimiter': ('identity_rate_limiter_contract', 18, ('infra-postgres',)),
+    'IdentityAuditRepository': ('identity_audit_repository_contract', 18, ('infra-postgres',)),
+    'IdentityCrypto': ('identity_crypto_contract', 15, ('infra-auth',)),
+    'SmsSender': ('identity_sms_sender_contract', 16, ('infra-sms/kavenegar', 'infra-sms/sms-ir')),
+    'IdGenerator': ('id_generator_contract', 13, ('infra-system',)),
+    'Clock': ('clock_contract', 19, ('infra-system',)),
+    'UnitOfWork': ('unit_of_work_contract', 19, ('infra-postgres',)),
+    'SettingsRepository': ('settings_repository_contract', 19, ('infra-postgres',)),
+}
+IDENTITY_SERVICES = {
+    25: (23, 24), 29: (26, 27), 32: (30, 31), 43: (41, 42),
+    51: (49, 50), 54: (52, 53), 58: (55, 56), 66: (64, 65),
+    69: (67, 67, 68, 68), 72: (70, 71), 76: (73, 74),
+}
+IDENTITY_DRIVER_GREEN = dict(zip(
+    (20, 21, 24, 27, 28, 33, 42, 44, 47, 50, 53, 56, 57, 59, 64, 68, 70, 71, 75, 77, 80),
+    (22, 22, 25, 29, 29, 35, 43, 45, 48, 51, 54, 58, 58, 60, 66, 69, 72, 72, 76, 78, 82),
+))
+IDENTITY_EVIDENCE = '| Task | Witness | Mode | Revision | Command | Exit | Selected | Executed | Result | Observation |'
+
+
+def identity_evidence(path):
+    """Read recorded executions; a listing, compile error or setup failure earns no pass."""
+    passed, errors = defaultdict(list), []
+    if not path.is_file():
+        return passed, errors
+    for index, cells in enumerate(table(path.read_text(), IDENTITY_EVIDENCE), 1):
+        if len(cells) != 10:
+            errors.append(f'invalid execution evidence row {index}')
+            continue
+        task, name, mode, revision, command, status, selected, executed, result, observation = cells
+        name, command = name.strip('`'), command.strip('`')
+        valid = (re.fullmatch(r'T\d{3}', task) and mode and name and observation and command
+                 and re.fullmatch(r'[0-9a-f]{40}(?:\+worktree)?', revision)
+                 and all(re.fullmatch(r'[0-9]+', value) for value in (status, selected, executed)))
+        if not valid:
+            errors.append(f'invalid execution evidence row {index}')
+            continue
+        if result not in {'green', 'first-pass'}:
+            continue
+        if (status != '0' or not 0 < int(executed) <= int(selected)
+                or re.search(r'\bnextest\s+list\b|--list\b|--no-run\b', command)):
+            errors.append(f'{task}: invalid passing evidence for {name}')
+            continue
+        passed[(int(task[1:]), name, mode)].append(index)
+    return passed, errors
+
+
+def check_identity(root, feature, mode):
+    text = (feature / 'tasks.md').read_text()
+    records = [(int(number), state.lower() == 'x', desc) for state, number, desc in TASK.findall(text)]
+    tasks = {number: checked for number, checked, _ in records}
+    errors = []
+    if list(tasks) != list(range(1, 87)) or len(records) != 86:
+        errors.append('task IDs must be unique, contiguous and ordered (T001–T086)')
+    first_open = next((number for number, checked, _ in records if not checked), 87)
+    for number, checked, desc in records:
+        if checked and first_open < number:
+            errors.append(f'T{number:03}: prerequisite T{first_open:03} is incomplete')
+        if not checked and mode == 'final':
+            errors.append(f'T{number:03}: final requires completed task')
+        if checked:
+            for path in paths(desc):
+                if not (root / path).exists():
+                    errors.append(f'T{number:03}: missing required artifact {path}')
+
+    required = set(IDENTITY_REFERENCE.findall((feature / 'spec.md').read_text()))
+    covered = set()
+    passed, evidence_errors = identity_evidence(feature / 'evidence/traceability.md')
+    errors.extend(evidence_errors)
+    passed_names = {(task, name) for task, name, _ in passed}
+    # Some approved driver paths are in continuations rather than the checkbox line.
+    task_region = text.split('## Serial dependencies and delivery order', 1)[0]
+    matches = list(TASK.finditer(task_region))
+    ends = [match.start() for match in matches[1:]] + [len(task_region)]
+    task_descriptions = {
+        int(match[2]): task_region[match.start():end]
+        for match, end in zip(matches, ends)
+    }
+    for cells in table(text, '| Requirement / decision |'):
+        if len(cells) != 5:
+            errors.append('invalid identity requirement coverage row')
+            continue
+        label, driver, implementation, _, _ = cells
+        references = set(IDENTITY_REFERENCE.findall(label))
+        covered.update(references)
+        driver_ids, implementation_ids = ids(driver), ids(implementation)
+        if (not driver_ids or any(task not in tasks for task in driver_ids + implementation_ids)
+                or (not implementation_ids and references != {'FR-IDN-09'})):
+            errors.append(f'invalid requirement task links: {label}')
+            continue
+        if references == {'FR-IDN-09'} and (implementation_ids or not driver.startswith('OUT')):
+            errors.append('FR-IDN-09 must remain out of scope')
+        for item in driver.split(';'):
+            named = re.findall(r'`(\w+)`', item)
+            linked = ids(item)
+            if named and not linked:
+                # Adjacent names with one shared suffix, e.g. the two T044 guards.
+                errors.append(f'missing driver task link: {item.strip()}')
+            for task in linked:
+                if not tasks.get(IDENTITY_DRIVER_GREEN.get(task, task)):
+                    continue
+                for name in named:
+                    if (task, name) not in passed_names:
+                        errors.append(f'T{task:03}: missing executed witness {name}')
+                        continue
+                    desc = task_descriptions[task]
+                    sources = task_source(root, desc)
+                    if not (re.search(rf'\b(?:fn|def)\s+(?:test_)?{name}\s*[(<]', sources)
+                            or playwright_driver(root, desc, name)):
+                        errors.append(f'T{task:03}: driving test symbol missing: {name}')
+    errors.extend(f'missing requirement coverage: {reference}' for reference in sorted(required - covered))
+    errors.extend(f'unknown requirement coverage: {reference}' for reference in sorted(covered - required))
+    errors.extend(check_identity_ports(feature, tasks, passed))
+    for implementation, drivers in IDENTITY_SERVICES.items():
+        if tasks.get(implementation):
+            for driver, kind in zip(drivers, ('mock', 'fake') * (len(drivers) // 2)):
+                if not any(task == driver and variant == kind and name != 'suite' for task, name, variant in passed):
+                    errors.append(f'T{implementation:03}: missing executed service {kind} driver T{driver:03}')
+
+    if tasks.get(85) and not (feature / 'evidence/handoffs.md').is_file():
+        errors.append('T085: missing downstream and external handoff evidence')
+    if (tasks.get(86) or mode == 'final') and not (feature / 'evidence/checkpoint.md').is_file():
+        errors.append('T086: missing checkpoint evidence')
+    if first_open >= 86 and not errors:
+        errors.extend(check_graphs(root))
+    return errors
+
+
+def check_identity_ports(feature, tasks, passed):
+    contract = (feature / 'contracts/ports.md').read_text()
+    inventory = defaultdict(list)
+    for cells in table(contract, '| Trait and proposed operations |'):
+        if len(cells) == 3:
+            for port in re.findall(r'`(?:identity::)?([A-Z]\w+)`', cells[0]):
+                inventory[port].append(cells[2])
+    errors = [f'unknown port: {port}' for port in sorted(inventory.keys() - IDENTITY_PORTS.keys())]
+    for port, (suite, gate, real_runners) in IDENTITY_PORTS.items():
+        if not inventory[port]:
+            errors.append(f'missing port: {port}')
+        elif len(inventory[port]) != 1 or f'`{suite}`' not in inventory[port][0]:
+            errors.append(f'{port}: invalid shared contract inventory')
+        fake_task = 19 if gate == 19 else 11
+        fake = passed[(fake_task, suite, 'fake')]
+        if tasks.get(fake_task) and not fake:
+            errors.append(f'{suite}: missing executed fake runner')
+        if tasks.get(gate):
+            # T019 also requires fresh verification of the unchanged shared ports.
+            for runner in real_runners:
+                real = passed[(17 if gate == 18 else gate, suite, runner)]
+                if not real:
+                    errors.append(f'{suite}: missing executed real runner {runner}')
+                elif fake and min(real) <= min(fake):
+                    errors.append(f'{suite}: fake GREEN must precede real runner {runner}')
     return errors
 
 

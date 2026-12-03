@@ -32,6 +32,8 @@ pub enum ConfigError {
     ProductionRejectsFakeAdapters,
     #[error("deployment restore gate is not open")]
     RestoreGateClosed,
+    #[error("missing or invalid end-user identity configuration")]
+    InvalidIdentityConfiguration,
 }
 
 /// Validated application-wide mode and environment.
@@ -168,4 +170,97 @@ fn is_per_group_adapter_key(key: &str) -> bool {
         return false;
     }
     key.starts_with("TANKHOR_ADAPTERS_") || key.contains("_ADAPTER")
+}
+
+/// Explicit end-user policy, separate from Console security settings.
+pub(crate) struct IdentityPolicy {
+    pub otp: identity::domain::otp::OtpPolicy,
+    pub session: time::Duration,
+    pub origin: time::Duration,
+}
+
+pub(crate) struct RealIdentityConfig {
+    pub key: [u8; 32],
+    pub kavenegar_template: String,
+    pub sms_ir_template: u64,
+    pub sms_ir_parameter: String,
+    pub policy: IdentityPolicy,
+}
+
+impl RealIdentityConfig {
+    pub fn from_env(console: &crate::composition::RealAccessConfig) -> Result<Self, ConfigError> {
+        use identity::{domain::otp::OtpPolicy, ports::RatePolicy};
+        use std::num::NonZeroU32;
+        use time::Duration;
+
+        let invalid = ConfigError::InvalidIdentityConfiguration;
+        let required = |name: &str| {
+            std::env::var(format!("TANKHOR_IDENTITY_{name}"))
+                .ok()
+                .filter(|value| !value.is_empty() && value.trim() == value)
+                .ok_or_else(|| invalid.clone())
+        };
+        let count = |name: &str| {
+            required(name)?
+                .parse::<NonZeroU32>()
+                .map_err(|_| invalid.clone())
+        };
+        let seconds = |name: &str| count(name).map(|n| Duration::seconds(i64::from(n.get())));
+        let rate = |event: &str| {
+            let phone_window = seconds(&format!("{event}_PHONE_WINDOW_SECONDS"))?;
+            let network_window = seconds(&format!("{event}_NETWORK_WINDOW_SECONDS"))?;
+            if phone_window != network_window {
+                return Err(invalid.clone());
+            }
+            Ok(RatePolicy {
+                phone_limit: count(&format!("{event}_PHONE_LIMIT"))?,
+                network_limit: count(&format!("{event}_NETWORK_LIMIT"))?,
+                window: phone_window,
+            })
+        };
+        let secret = required("KEY")?;
+        let mut key = [0_u8; 32];
+        if secret.len() != key.len() * 2 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid);
+        }
+        for (i, byte) in key.iter_mut().enumerate() {
+            *byte =
+                u8::from_str_radix(&secret[2 * i..2 * i + 2], 16).map_err(|_| invalid.clone())?;
+        }
+        let kavenegar_template = required("KAVENEGAR_TEMPLATE")?;
+        let sms_ir_template = required("SMS_IR_TEMPLATE")?
+            .parse::<u64>()
+            .map_err(|_| invalid.clone())?;
+        if key == console.encryption_key
+            || key == [0; 32]
+            || kavenegar_template == console.kavenegar_template
+            || sms_ir_template == 0
+            || sms_ir_template == console.sms_ir_template
+        {
+            return Err(invalid);
+        }
+        let ttl = seconds("OTP_TTL_SECONDS")?;
+        let origin = seconds("ORIGIN_TTL_SECONDS")?;
+        if origin <= ttl {
+            return Err(invalid);
+        }
+        Ok(Self {
+            key,
+            kavenegar_template,
+            sms_ir_template,
+            sms_ir_parameter: required("SMS_IR_PARAMETER")?,
+            policy: IdentityPolicy {
+                otp: OtpPolicy::new(
+                    ttl,
+                    seconds("RESEND_SECONDS")?,
+                    count("OTP_MAX_ATTEMPTS")?,
+                    rate("SEND")?,
+                    rate("VERIFY")?,
+                )
+                .map_err(|_| invalid.clone())?,
+                session: seconds("SESSION_TTL_SECONDS")?,
+                origin,
+            },
+        })
+    }
 }

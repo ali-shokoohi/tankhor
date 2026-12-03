@@ -25,6 +25,47 @@ use kernel::{error::DomainError, ids::AdminId};
 use std::sync::Arc;
 use web::console::ConsoleServices;
 
+pub(crate) struct IdentitySmsFixture {
+    pub socket: std::path::PathBuf,
+    pub primary: identity::ports::SubmissionOutcome,
+    pub secondary: identity::ports::SubmissionOutcome,
+}
+
+impl IdentitySmsFixture {
+    #[expect(
+        clippy::verbose_bit_mask,
+        reason = "Unix group and other permission bits"
+    )]
+    pub(crate) fn from_env(socket: std::ffi::OsString) -> Result<Self, CompositionError> {
+        use identity::ports::SubmissionOutcome;
+        use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
+        let invalid = || CompositionError::InvalidAccessConfiguration;
+        let outcome = |name| match std::env::var(name).as_deref() {
+            Ok("accepted") => Ok(SubmissionOutcome::Accepted),
+            Ok("unavailable") => Ok(SubmissionOutcome::Unavailable),
+            Ok("unknown") => Ok(SubmissionOutcome::Unknown),
+            _ => Err(invalid()),
+        };
+        let socket = std::path::PathBuf::from(socket);
+        let parent = socket
+            .parent()
+            .filter(|path| path.is_absolute())
+            .ok_or_else(invalid)?;
+        if !std::fs::symlink_metadata(&socket).is_ok_and(|metadata| {
+            metadata.file_type().is_socket() && metadata.permissions().mode() & 0o077 == 0
+        }) || !std::fs::symlink_metadata(parent)
+            .is_ok_and(|metadata| metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0)
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            socket,
+            primary: outcome("TANKHOR_FIXTURE_IDENTITY_PRIMARY")?,
+            secondary: outcome("TANKHOR_FIXTURE_IDENTITY_SECONDARY")?,
+        })
+    }
+}
+
 pub(crate) async fn compose_enrolled_fixture(
     operator: AdminId,
     enroll_totp: bool,

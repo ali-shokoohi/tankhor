@@ -3,7 +3,7 @@
 //! The worker crate receives only the completed `ScheduledPublish` application service.
 //! Adapter selection, trusted system-worker attribution, and runtime-role verification stay here.
 
-use std::sync::Arc;
+use std::{num::NonZeroU32, sync::Arc};
 
 use admin::{
     application::scheduled_publish::ScheduledPublish,
@@ -13,12 +13,18 @@ use admin::{
         publication_repository::PublicationRepository, settings_repository::SettingsRepository,
     },
 };
+use identity::{
+    application::finalise_deletion::FinaliseDeletion,
+    ports::{AccountRepository, AnalyticsRepository, IdentityAuditRepository, OperationKey},
+};
 use kernel::ports::{clock::Clock, id_generator::IdGenerator, unit_of_work::UnitOfWork};
-use worker::scheduled::ScheduledWorker;
+use time::OffsetDateTime;
+use worker::{identity_sweep::IdentitySweep, scheduled::ScheduledWorker};
 
 use crate::{
     composition::{BackendGroup, CompositionError},
     config::{AppConfig, ConfigError},
+    telemetry,
 };
 
 /// Coherent adapter group used by the scheduled worker.
@@ -30,6 +36,12 @@ pub struct WorkerComposition {
     changes: Arc<dyn ChangeRepository>,
     publications: Arc<dyn PublicationRepository>,
     audit: Arc<dyn AuditRepository>,
+    identity_accounts: Arc<dyn AccountRepository>,
+    identity_audit: Arc<dyn IdentityAuditRepository>,
+    identity_analytics: Arc<dyn AnalyticsRepository>,
+    /// Process-local durable relay position; never shared and never a second cursor
+    /// store, because relayed diagnostics are re-derivable from the analytics table.
+    relay_cursor: std::sync::Mutex<Option<(OffsetDateTime, OperationKey)>>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
     backend: BackendGroup,
@@ -50,6 +62,62 @@ impl WorkerComposition {
     /// # Errors
     /// Returns transaction, persistence, or clock failures from the service boundary.
     pub async fn run_once(&self) -> Result<usize, kernel::error::DomainError> {
+        let publications = self.run_console().await?;
+        self.sweep_identity(|| false).await?;
+        self.relay_analytics().await?;
+        Ok(publications)
+    }
+
+    /// Pages every committed analytics fact since the process cursor into the
+    /// allowlisted diagnostics stream. A failed page leaves the cursor untouched so
+    /// the next cycle retries the same durable order.
+    async fn relay_analytics(&self) -> Result<(), kernel::error::DomainError> {
+        let page = NonZeroU32::new(64).expect("nonzero relay page size");
+        // The guard never crosses an await: this task owns the sole relay loop, so a
+        // local copy that is written back after each page keeps the durable cursor exact.
+        let mut cursor = *self
+            .relay_cursor
+            .lock()
+            .expect("relay cursor mutex poisoned");
+        loop {
+            let result = telemetry::relay_committed(
+                &*self.uow,
+                &*self.identity_analytics,
+                &mut cursor,
+                page,
+            )
+            .await;
+            // Write the cursor back on every exit path: scan or begin errors leave it
+            // untouched (they precede any relay), and a successful page never replays.
+            *self
+                .relay_cursor
+                .lock()
+                .expect("relay cursor mutex poisoned") = cursor;
+            let relayed = result?;
+            if relayed < usize::try_from(page.get()).unwrap_or(usize::MAX) {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn sweep_identity(
+        &self,
+        stopping: impl FnMut() -> bool,
+    ) -> Result<usize, kernel::error::DomainError> {
+        IdentitySweep::new(
+            FinaliseDeletion {
+                uow: &*self.uow,
+                clock: &*self.clock,
+                accounts: &*self.identity_accounts,
+                audit: &*self.identity_audit,
+            },
+            NonZeroU32::new(32).expect("nonzero worker page size"),
+        )
+        .run_once(stopping)
+        .await
+    }
+
+    async fn run_console(&self) -> Result<usize, kernel::error::DomainError> {
         let service = ScheduledPublish {
             uow: self.uow.as_ref(),
             admins: self.admins.as_ref(),
@@ -165,6 +233,16 @@ pub fn compose_real_worker(database_url: &str) -> Result<WorkerComposition, Comp
         changes: Arc::new(PostgresChangeRepository::new(uow.clone())),
         publications: Arc::new(PostgresPublicationRepository::new(uow.clone())),
         audit: Arc::new(PostgresAuditRepository::new(uow.clone())),
+        identity_accounts: Arc::new(infra_postgres::identity::PostgresAccountRepository::new(
+            uow.clone(),
+        )),
+        identity_audit: Arc::new(
+            infra_postgres::identity::PostgresIdentityAuditRepository::new(uow.clone()),
+        ),
+        identity_analytics: Arc::new(infra_postgres::identity::PostgresAnalyticsRepository::new(
+            uow.clone(),
+        )),
+        relay_cursor: std::sync::Mutex::new(None),
         clock: Arc::new(infra_system::clock::SystemClock::new()),
         ids: Arc::new(infra_system::id_generator::SystemIdGenerator::new()),
         backend: BackendGroup::Real,
@@ -199,6 +277,16 @@ pub fn compose_fake_worker() -> Result<WorkerComposition, CompositionError> {
         changes: Arc::new(FakeChangeRepository::new(store.clone())),
         publications: Arc::new(FakePublicationRepository::new(store.clone())),
         audit: Arc::new(FakeAuditRepository::new(store.clone())),
+        identity_accounts: Arc::new(testkit::fakes::identity::FakeAccountRepository::new(
+            store.clone(),
+        )),
+        identity_audit: Arc::new(testkit::fakes::identity::FakeIdentityAuditRepository::new(
+            store.clone(),
+        )),
+        identity_analytics: Arc::new(testkit::fakes::identity::FakeAnalyticsRepository::new(
+            store.clone(),
+        )),
+        relay_cursor: std::sync::Mutex::new(None),
         clock: Arc::new(FixedClock::new(
             time::macros::datetime!(2026-01-01 00:00 UTC),
         )),
@@ -237,11 +325,28 @@ pub async fn run_from_env() -> Result<(), WorkerError> {
     composition.verify_runtime_role().await?;
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let signal_task = tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = stop.send(true);
+    });
+    let mut stop_wait = stopped.clone();
     loop {
         tokio::select! {
-            () = shutdown_signal() => break,
+            biased;
+            _ = stop_wait.changed() => break,
             _ = interval.tick() => {
-                composition.run_once().await?;
+                if let Err(error) = composition.run_console().await {
+                    signal_task.abort();
+                    composition.close().await;
+                    return Err(error.into());
+                }
+                if let Err(error) = composition.sweep_identity(|| *stopped.borrow()).await {
+                    tracing::warn!(code = ?error.code(), "identity sweep will retry");
+                }
+                if let Err(error) = composition.relay_analytics().await {
+                    tracing::warn!(code = ?error.code(), "analytics relay will retry");
+                }
             }
         }
     }

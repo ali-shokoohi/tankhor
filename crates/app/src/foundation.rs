@@ -5,11 +5,13 @@ use std::sync::Arc;
 use admin::ports::health_probe::HealthProbe;
 use axum::Router;
 use axum::middleware;
+use identity::application::services::IdentityServices;
 use kernel::locale::Locale;
 use web::api::docs::{build_api_and_docs_router, build_api_and_docs_router_admin};
 use web::api::openapi::SchemaAccessPolicy;
 use web::console::{ConsoleServices, access_router};
 use web::i18n::{ConsoleCatalog, I18nError};
+use web::identity::signin::{AccountDestinations, IdentityWeb};
 use web::middleware::body_limit::{BodyLimitState, enforce_body_limit_middleware};
 use web::middleware::concurrency_limit::{
     ConcurrencyLimitState, enforce_concurrency_limit_middleware,
@@ -45,6 +47,7 @@ pub fn build_foundation_router(
     expected_origin: &str,
     health_probe: Arc<dyn HealthProbe>,
     access_services: ConsoleServices,
+    identity_services: IdentityServices,
 ) -> Result<Router, FoundationError> {
     let csrf_catalog = ConsoleCatalog::load_authoritative()?;
     let shell_catalog = ConsoleCatalog::load_authoritative()?;
@@ -103,6 +106,8 @@ pub fn build_foundation_router(
                 },
                 web::console::request_context::browser_context,
             ));
+    let identity =
+        identity_panels_router(&access_services, identity_services, &csrf_state, cookies)?;
     let access = access_router(
         access_services.clone(),
         ConsoleCatalog::load_authoritative()?,
@@ -127,6 +132,7 @@ pub fn build_foundation_router(
     let router = console
         .merge(access)
         .merge(registry)
+        .merge(identity)
         .merge(api_and_docs)
         .layer(middleware::from_fn_with_state(
             body_limit_state,
@@ -139,4 +145,62 @@ pub fn build_foundation_router(
         .layer(middleware::from_fn(apply_csp_middleware));
 
     Ok(router)
+}
+
+/// Assembles the Feature-002 panels: the end-user identity surface and the staff review
+/// channel. They register disjoint routes, so merging them before the console mounts
+/// preserves each channel's own guards.
+fn identity_panels_router(
+    access_services: &ConsoleServices,
+    identity_services: IdentityServices,
+    csrf_state: &CsrfProtectionState,
+    cookies: CookieSecurityPolicy,
+) -> Result<Router, FoundationError> {
+    let review = phone_change_review_router(
+        access_services,
+        identity_services.clone(),
+        csrf_state,
+        cookies,
+    )?;
+    let panel = IdentityWeb::new(
+        identity_services,
+        ConsoleCatalog::load_authoritative()?,
+        csrf_state.clone(),
+        Locale::Fa,
+        Arc::new(AccountDestinations),
+    )
+    .router();
+    Ok(panel.merge(review))
+}
+
+/// The staff review channel for lost-number phone changes. Mounted on the protected
+/// Console authority: browser context establishes the CSRF secret, `AdminGuard` requires a
+/// completed second factor, and the CSRF middleware runs at review-route level so no
+/// end-user cookie or posted actor can confer staff authority.
+fn phone_change_review_router(
+    access_services: &ConsoleServices,
+    identity_services: IdentityServices,
+    csrf_state: &CsrfProtectionState,
+    cookies: CookieSecurityPolicy,
+) -> Result<Router, FoundationError> {
+    Ok(web::identity::support::review_router(
+        web::identity::support::SupportOperatorState {
+            services: access_services.clone(),
+            identity: identity_services,
+            catalog: Arc::new(ConsoleCatalog::load_authoritative()?),
+            cookies,
+        },
+        csrf_state.clone(),
+    )
+    .route_layer(middleware::from_fn_with_state(
+        web::console::guard::AdminGuard::new(access_services.clone(), cookies),
+        web::console::guard::require_admin,
+    ))
+    .layer(middleware::from_fn_with_state(
+        web::console::request_context::BrowserContextState {
+            services: access_services.clone(),
+            cookies,
+        },
+        web::console::request_context::browser_context,
+    )))
 }

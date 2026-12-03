@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex as SyncMutex, RwLock};
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -9,6 +9,7 @@ use kernel::ports::unit_of_work::{StoreId, TxHandle};
 /// Transactional working-set snapshot shared by all in-memory fake repositories.
 #[derive(Clone, Debug, Default)]
 pub struct FakeState {
+    pub identity: super::identity::IdentityState,
     pub(crate) restore_dispositions: BTreeMap<
         [u8; 16],
         (
@@ -82,6 +83,7 @@ pub struct FakeStore {
     store_id: StoreId,
     committed: Arc<RwLock<FakeState>>,
     tx_lock: Arc<Mutex<()>>,
+    identity_fault: Arc<SyncMutex<Option<super::identity::IdentityWrite>>>,
 }
 
 impl std::fmt::Debug for FakeStore {
@@ -105,6 +107,7 @@ impl FakeStore {
             store_id: StoreId::new(),
             committed: Arc::new(RwLock::new(FakeState::default())),
             tx_lock: Arc::new(Mutex::new(())),
+            identity_fault: Arc::new(SyncMutex::new(None)),
         }
     }
 
@@ -167,5 +170,38 @@ impl FakeStore {
         tx.require_writable()?;
         let payload = tx.downcast_mut::<FakeTxPayload>(self.store_id)?;
         f(&mut payload.working)
+    }
+
+    /// Fail the next matching identity mutation, even if its transaction rolls back.
+    ///
+    /// # Panics
+    /// Panics if the fault configuration mutex is poisoned.
+    pub fn fail_identity_write(&self, operation: super::identity::IdentityWrite) {
+        *self
+            .identity_fault
+            .lock()
+            .expect("identity fault mutex poisoned") = Some(operation);
+    }
+
+    pub(crate) fn with_identity_write<R>(
+        &self,
+        tx: &mut TxHandle,
+        operation: super::identity::IdentityWrite,
+        mutate: impl FnOnce(&mut super::identity::IdentityState) -> Result<R, DomainError>,
+    ) -> Result<R, DomainError> {
+        self.with_write(tx, |state| {
+            let mut fault = self
+                .identity_fault
+                .lock()
+                .expect("identity fault mutex poisoned");
+            if *fault == Some(operation) {
+                *fault = None;
+                return Err(DomainError::unavailable(
+                    kernel::error::ErrorCode::PrerequisiteUnavailable,
+                ));
+            }
+            drop(fault);
+            mutate(&mut state.identity)
+        })
     }
 }

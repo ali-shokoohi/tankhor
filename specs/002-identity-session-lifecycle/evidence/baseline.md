@@ -53,4 +53,27 @@ Recorded before any Feature 002 code or script changes on baseline revision `566
 | Playwright discovery | `node e2e/node_modules/playwright/cli.js test -c e2e/playwright.config.ts --list` | all projects | 0 | 25 tests in 9 files (`setup`, `fake`, `real`) |
 | Isolated Chromium/axe/bridge setup | `PLAYWRIGHT_BROWSERS_PATH=/tmp/opencode/tankhor-pw-browsers unshare -Urn bash -c 'ip link set lo up && node e2e/node_modules/playwright/cli.js test -c e2e/playwright.config.ts --project=setup'` | `--project=setup`, offline loopback-only namespace | 0 | PASS: 7 run, 7 passed (`axe-local.spec.ts` 1/1 + `bridge-browser.spec.ts` 6/6) |
 
-*Operational note:* Initial `fixture-bootstrap` run hit `ENOSPC` on `/home`; disk space was freed by the owner (>40 GiB available) and the subsequent bootstrap and setup runs completed cleanly with zero errors.
+*Operational note for the planning baseline:* Initial `fixture-bootstrap` run hit `ENOSPC` on `/home`; disk space was freed by the owner (>40 GiB available) and the subsequent bootstrap and setup runs completed cleanly with zero errors.
+
+## Implementation-entry rerun (T001)
+
+The preceding sections describe the historical planning baseline. The following were observed afresh from `/home/ali/Projects/self/tankhor` at `059f977421dfe4f858b07c23c675ade2958625be`, before Feature 002 implementation. The only initial worktree change was ` M specs/002-identity-session-lifecycle/tasks.md` (T001 and T002 reopened); no untracked files. `git diff --check` passed. The active feature remained `specs/002-identity-session-lifecycle`; `.specify/extensions.yml` was absent. The prerequisite script returned the absolute feature directory plus `research.md`, `data-model.md`, `contracts/`, `quickstart.md` and `tasks.md`. The authority and checklist inventory above was reverified. The owner authorised proceeding with the 25 reviewer questions unchecked; both checklists and the accepted 001 ledger were unchanged.
+
+Tools: Rust/Cargo 1.98.1 (`48a229cea` / `797e8a9bc`) with rustfmt, clippy and llvm-tools; nextest 0.9.151 (`6b3f99457`); SQLx CLI 0.9.0; cargo-deny 0.20.2; cargo-llvm-cov 0.9.1; just 1.59.0; Python 3.14.10; Docker Engine 29.10.0 and Compose 5.8.0; PostgreSQL client 18.7 (`psql`, `createdb`, `dropdb`); OpenSSL 4.1.0, socat 1.8.1.3, `ip` and working user/network namespaces. The private operator interpreter imports `rfc8785` 0.1.4 and remains opt-in for full integration. The default Node/npm pair differed from the pin; the official Node archive passed release SHA-256 verification and its private `bin/` reports **26.11.1 / 11.20.0**. The locked npm install used that pair. Tests used only owned disposable PostgreSQL or an isolated loopback-only browser namespace.
+
+| Mode / command | Exit | Observed result |
+|---|---:|---|
+| `.specify/scripts/bash/check-prerequisites.sh --json --require-tasks --include-tasks` | 0 | Feature and inventory resolved; 86 ledger tasks. |
+| `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo metadata --locked --format-version=1 --all-features` | 0 | 514 resolved packages, 10 workspace members; no `identity` member yet. `Cargo.lock` and `e2e/package-lock.json` tracked; last migration `0015_maintenance_auth_purpose.sql`. |
+| `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo check --locked --workspace --all-targets --all-features -q` | 0 | Existing targets compiled offline; no test bodies. |
+| `SQLX_OFFLINE=true just test-tools` | 0 | Built `testkit`'s fixture runner. |
+| `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo nextest run --locked --profile fixture-bootstrap -p testkit` | 0 | 2 selected, 2 passed: `postgres_fixture_startup_is_idempotent_and_waits_for_readiness`, `fixture_roles_are_idempotent_and_runtime_is_not_owner`. Passed on first execution of this rerun. |
+| `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo nextest list --locked -p testkit --features fakes --message-format json` | 0 | 200 Foundation cases discovered; zero executed by listing. |
+| `npm ci --offline --no-audit --prefix e2e`; Playwright `install chromium --only-shell`; Playwright `test -c e2e/playwright.config.ts --list` | 0 | 5 locked packages installed; Playwright 1.65.1, cached Chromium headless shell 1255 (159.0.8154.6), 25 discovered cases in 9 files; zero executed by listing. |
+| `PLAYWRIGHT_BROWSERS_PATH=/tmp/opencode/tankhor-pw-browsers unshare -Urn sh -c 'ip link set lo up && exec node e2e/node_modules/playwright/cli.js test -c e2e/playwright.config.ts --project=setup'` | 0 | 7 selected, 7 passed with pinned Node/npm: local axe and six bridge cases. No end-user acceptance cases exist at baseline. |
+| `python3 scripts/check-test-traceability.py --feature-dir specs/001-admin-foundation --mode final` | 0 | Final structural regression passed; no additional 001 behavioral claims. |
+| `python3 scripts/check-quality-gates.py mutation` | 0 | Wallet and generation reported `NOT DELIVERED`; no mutation test executed. |
+
+`cargo-mutants` was initially absent and unavailable in the offline cache. `cargo install --locked --version 27.1.0 --root <private-temp> cargo-mutants` installed it in a disposable directory; `cargo mutants --version` with that `bin/` on `PATH` exited 0 and reported `27.1.0`. This was a tool check, not a mutation run.
+
+Fixture commands cleared inherited database/selection settings; browser setup also cleared proxy settings. None of these checks exercised Feature 002 behavior.

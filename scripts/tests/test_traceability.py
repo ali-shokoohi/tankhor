@@ -1,4 +1,4 @@
-"""T030: planned task links and completed-work artifact boundary (partial gate)."""
+"""Feature 001 and Feature 002 traceability gates."""
 
 import importlib.util
 from pathlib import Path
@@ -92,6 +92,87 @@ class TraceabilityTest(unittest.TestCase):
             self.assertTrue(checker.check(root, feature, "partial"), "comments are not driving tests")
             driver.write_text(original_driver)
             self.assertTrue(checker.check(root, feature, "final"), "unfinished symbols cannot pass final")
+
+
+IDENTITY = "specs/002-identity-session-lifecycle"
+
+
+class IdentityTraceabilityTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.feature = self.root / IDENTITY
+        self.checker = load_checker()
+        for path in ("spec.md", "tasks.md", "contracts/ports.md", "contracts/lifecycle.md",
+                     "evidence/baseline.md"):
+            source = (ROOT / IDENTITY / path).read_text()
+            if path == "tasks.md":
+                source = source.replace("- [X] T", "- [ ] T")
+            put(self.root, f"{IDENTITY}/{path}", source)
+        self.ledger = self.feature / "tasks.md"
+        self.planned = self.ledger.read_text()
+
+    def checked_through(self, number):
+        ledger = self.planned
+        for task in range(1, number + 1):
+            ledger = ledger.replace(f"- [ ] T{task:03} ", f"- [X] T{task:03} ")
+        self.ledger.write_text(ledger)
+
+    def test_partial_accepts_planning_inventory_and_rejects_missing_acceptance_case(self):
+        self.assertEqual(self.checker.check(self.root, self.feature, "partial"), [])
+        self.ledger.write_text(self.planned.replace("AC-IDN-1, AC-IDN-2, SC-01", "AC-IDN-2, SC-01"))
+        self.assertIn("missing requirement coverage: AC-IDN-1",
+                      self.checker.check(self.root, self.feature, "partial"))
+
+    def test_partial_rejects_missing_contract_port(self):
+        port_matrix = self.feature / "contracts/ports.md"
+        port_matrix.write_text("\n".join(line for line in port_matrix.read_text().splitlines()
+                                         if "`OtpRepository`" not in line))
+        self.assertIn("missing port: OtpRepository", self.checker.check(self.root, self.feature, "partial"))
+
+    def test_checked_port_requires_every_real_runner_execution(self):
+        self.checked_through(19)
+        errors = self.checker.check(self.root, self.feature, "partial")
+        self.assertIn("identity_sms_sender_contract: missing executed real runner infra-sms/kavenegar", errors)
+        self.assertIn("identity_sms_sender_contract: missing executed real runner infra-sms/sms-ir", errors)
+
+    def test_checked_service_requires_mock_and_fake_execution(self):
+        self.checked_through(25)
+        errors = self.checker.check(self.root, self.feature, "partial")
+        self.assertIn("T025: missing executed service mock driver T023", errors)
+        self.assertIn("T025: missing executed service fake driver T024", errors)
+
+    def test_checked_implementation_requires_its_earlier_drivers(self):
+        self.checked_through(25)
+        self.ledger.write_text(self.ledger.read_text().replace("[X] T024", "[ ] T024"))
+        self.assertIn("T025: prerequisite T024 is incomplete",
+                      self.checker.check(self.root, self.feature, "partial"))
+
+    def test_source_and_discovery_are_not_executed_named_witnesses(self):
+        self.checked_through(22)
+        witness = "iranian_phone_forms_round_trip_to_one_key"
+        put(self.root, "crates/identity/tests/otp_domain.rs",
+            f"#[test] fn {witness}() {{ assert_eq!(1 + 1, 2); }}\n")
+        header = "| Task | Witness | Mode | Revision | Command | Exit | Selected | Executed | Result | Observation |\n"
+        for command in ("cargo nextest list -p identity", "cargo nextest run -p identity"):
+            with self.subTest(command=command):
+                put(self.root, f"{IDENTITY}/evidence/traceability.md", header +
+                    f"| T020 | `{witness}` | unit | {'a' * 40} | `{command}` | 0 | 1 | 0 | discovery | Listed. |\n")
+                self.assertIn(f"T020: missing executed witness {witness}",
+                              self.checker.check(self.root, self.feature, "partial"))
+        put(self.root, f"{IDENTITY}/evidence/traceability.md", header +
+            f"| T020 | `{witness}` | unit | {'a' * 40} | `cargo nextest run -p identity --test otp_domain {witness}` | 0 | 1 | 1 | green | Passed. |\n")
+        self.assertNotIn(f"T020: missing executed witness {witness}",
+                         self.checker.check(self.root, self.feature, "partial"))
+
+    def test_002_partial_precheck_and_final_signoff_have_distinct_markers(self):
+        self.checked_through(85)
+        self.assertNotIn("T086: final requires completed task", self.checker.check(self.root, self.feature, "partial"))
+        self.assertIn("T086: final requires completed task", self.checker.check(self.root, self.feature, "final"))
+        self.ledger.write_text(self.ledger.read_text().replace("[X] T085", "[ ] T085").replace("[ ] T086", "[X] T086"))
+        self.assertIn("T086: prerequisite T085 is incomplete", self.checker.check(self.root, self.feature, "partial"))
+        self.assertIn("T085: final requires completed task", self.checker.check(self.root, self.feature, "final"))
+        self.checked_through(86)
+        self.assertNotIn("T086: final requires completed task", self.checker.check(self.root, self.feature, "final"))
 
 
 if __name__ == "__main__":

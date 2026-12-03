@@ -32,8 +32,9 @@ use infra_postgres::{
 use kernel::{
     error::DomainError,
     ids::{
-        AdminId, ApprovalId, AuditId, ChallengeId, ChangeId, CredentialId, PreviewId,
-        PublicationId, RevisionId, SessionId, VersionId,
+        AccountId, AdminId, ApprovalId, AuditId, ChallengeId, ChangeId, CredentialId,
+        DeletionRequestId, PreviewId, PublicationId, RevisionId, SessionId, UserChallengeId,
+        UserSessionId, VersionId,
     },
     ports::{
         id_generator::IdGenerator,
@@ -463,4 +464,65 @@ impl IdGenerator for CoordinatedIds<'_> {
     async fn next_audit_id(&self) -> Result<AuditId, DomainError> {
         self.inner.next_audit_id().await
     }
+
+    async fn next_account_id(&self) -> Result<AccountId, DomainError> {
+        self.inner.next_account_id().await
+    }
+
+    async fn next_user_session_id(&self) -> Result<UserSessionId, DomainError> {
+        self.inner.next_user_session_id().await
+    }
+
+    async fn next_user_challenge_id(&self) -> Result<UserChallengeId, DomainError> {
+        self.inner.next_user_challenge_id().await
+    }
+
+    async fn next_deletion_request_id(&self) -> Result<DeletionRequestId, DomainError> {
+        self.inner.next_deletion_request_id().await
+    }
+}
+
+pub async fn assert_coordinated_identity_allocations() {
+    let expected = SequenceIdGenerator::with_limit(47, 4);
+    let inner = SequenceIdGenerator::with_limit(47, 4);
+    // Nobody joins this barrier: only revision allocation may wait on it.
+    let barrier = tokio::sync::Barrier::new(2);
+    let ids = CoordinatedIds::new(&inner, &barrier);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        assert_eq!(
+            ids.next_account_id().await,
+            expected.next_account_id().await
+        );
+        assert_eq!(
+            ids.next_user_session_id().await,
+            expected.next_user_session_id().await
+        );
+        assert_eq!(
+            ids.next_user_challenge_id().await,
+            expected.next_user_challenge_id().await
+        );
+        assert_eq!(
+            ids.next_deletion_request_id().await,
+            expected.next_deletion_request_id().await
+        );
+        let exhausted = inner.next_account_id().await.unwrap_err();
+        assert_eq!(
+            ids.next_account_id().await.unwrap_err().code(),
+            exhausted.code()
+        );
+        assert_eq!(
+            ids.next_user_session_id().await.unwrap_err().code(),
+            exhausted.code()
+        );
+        assert_eq!(
+            ids.next_user_challenge_id().await.unwrap_err().code(),
+            exhausted.code()
+        );
+        assert_eq!(
+            ids.next_deletion_request_id().await.unwrap_err().code(),
+            exhausted.code()
+        );
+    })
+    .await
+    .expect("identity allocations do not wait for another settings editor");
 }

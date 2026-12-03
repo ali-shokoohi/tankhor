@@ -145,3 +145,19 @@ define_uuid_v7_id!(
     /// Immutable audit event identity.
     AuditId
 );
+define_uuid_v7_id!(
+    /// Stable end-user account identity, independent of its current phone number.
+    AccountId
+);
+define_uuid_v7_id!(
+    /// Server-side end-user session identity; never a bearer.
+    UserSessionId
+);
+define_uuid_v7_id!(
+    /// End-user SMS verification challenge identity.
+    UserChallengeId
+);
+define_uuid_v7_id!(
+    /// Identity deletion request and durable handoff key.
+    DeletionRequestId
+);

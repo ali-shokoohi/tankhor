@@ -13,6 +13,7 @@ fakes = ["contracts", "dep:webauthn-rs", "dep:serde_json"]
 [dependencies]
 admin = { path = "../admin" }
 async-trait.workspace = true
+identity = { path = "../identity" }
 kernel = { path = "../kernel" }
 sqlx.workspace = true
 testcontainers.workspace = true
@@ -25,7 +26,37 @@ serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 admin = { path = "../admin", features = ["mocks"] }
+identity = { path = "../identity", features = ["mocks"] }
 kernel = { path = "../kernel", features = ["mocks"] }
+mockall.workspace = true
+
+[[test]]
+name = "identity_port_shapes"
+required-features = ["fakes"]
+
+[[test]]
+name = "identity_records_fake"
+required-features = ["fakes"]
+
+[[test]]
+name = "identity_controls_fake"
+required-features = ["fakes"]
+
+[[test]]
+name = "identity_events"
+required-features = ["fakes"]
+
+[[test]]
+name = "identity_secrets_fake"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_request_user_otp"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_request_user_otp"
+required-features = ["fakes"]
 
 [[test]]
 name = "fake_bootstrap_admin"
@@ -384,4 +415,92 @@ required-features = ["fakes"]
 
 [[test]]
 name = "published_recovery_policy"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_verify_user_otp"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_verify_user_otp"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_verify_change_otp"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_verify_change_otp"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_identity_settings"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_identity_settings"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_change_phone"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_change_phone"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_approve_lost_number"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_approve_lost_number"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_assisted_change"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_assisted_change"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_identity_origins"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_identity_origins"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_identity_access"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_identity_access"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_request_deletion"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_request_deletion"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_restore"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_restore"
+required-features = ["fakes"]
+
+[[test]]
+name = "mock_finalise_deletion"
+required-features = ["fakes"]
+
+[[test]]
+name = "fake_finalise_deletion"
 required-features = ["fakes"]

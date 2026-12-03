@@ -1,0 +1,23 @@
+<main id="identity-privacy" class="tk-shell-main" hx-history="false">
+  <section class="tk-panel">
+    <h1>{{ page.title }}</h1>
+    {% if let Some(message) = page.message %}<p role="alert" tabindex="-1">{{ message }}</p>{% endif %}
+    {% if let Some(terms) = page.terms %}
+      <dl>
+        <dt>{{ page.balance }}</dt><dd><bdi>{{ terms.amount }}</bdi></dd>
+        <dt>{{ page.recovery_until }}</dt><dd><time datetime="{{ terms.deadline }}" dir="ltr">{{ terms.deadline }}</time></dd>
+      </dl>
+      <p id="identity-privacy-forfeiture">{{ page.forfeiture }}</p>
+      <form method="post" action="/account/privacy/confirm" hx-post="/account/privacy/confirm" hx-target="#identity-privacy" hx-swap="outerHTML" aria-describedby="identity-privacy-forfeiture">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf }}">
+        <input type="hidden" name="reference" value="{{ terms.reference }}">
+        <button type="submit" name="intent" value="cancel">{{ page.cancel }}</button>
+        <button type="submit" name="intent" value="confirm">{{ page.confirm }}</button>
+      </form>
+    {% else if let Some(deadline) = page.deadline %}
+      <p>{{ page.recovery_until }} <time datetime="{{ deadline }}" dir="ltr">{{ deadline }}</time></p>
+    {% else %}
+      <a href="/account/privacy" hx-get="/account/privacy" hx-target="#identity-privacy" hx-swap="outerHTML">{{ page.retry }}</a>
+    {% endif %}
+  </section>
+</main>

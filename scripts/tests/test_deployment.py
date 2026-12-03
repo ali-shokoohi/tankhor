@@ -77,6 +77,7 @@ class DeploymentTest(unittest.TestCase):
                           TANKHOR_KAVENEGAR_URL='http://127.0.0.1:1',TANKHOR_KAVENEGAR_KEY='unused',TANKHOR_KAVENEGAR_TEMPLATE='unused',
                           TANKHOR_SMS_IR_URL='http://127.0.0.1:1',TANKHOR_SMS_IR_KEY='unused',TANKHOR_SMS_IR_TEMPLATE='1',
                           TANKHOR_SMS_IR_PARAMETER='code',TANKHOR_SMS_TIMEOUT_SECONDS='2',TANKHOR_OTP_MAX_ATTEMPTS='3',TANKHOR_OTP_INTAKE_CAPACITY='16')
+            access.update(json.loads((ROOT / 'crates/app/tests/support/identity-env.json').read_text()))
             for key in ['OTP','CEREMONY','PRIMARY_PROOF','ENROLLMENT','SESSION_IDLE','SESSION_ABSOLUTE']:
                 access['TANKHOR_'+key+'_TTL_SECONDS']='300'
             for key in ['SUBJECT_RATE','ORIGIN_RATE']:

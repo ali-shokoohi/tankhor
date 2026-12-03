@@ -1,0 +1,7 @@
+# T051 — review and confirmation service
+
+Revision `059f977421dfe4f858b07c23c675ade2958625be` plus working tree. FR-IDN-12, AC-IDN-4. The first `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo nextest run --locked -p testkit --features fakes --test mock_request_deletion --test fake_request_deletion --status-level fail` exited 101 with E0432 for the missing service, seven registered and zero executed. The same command after implementation exited 0, seven executed and passed, zero skipped (`c4390cf8-47e3-47eb-b176-66d9016c853d`).
+
+The direct mock checks published terms, reviewer binding and the ordered write transaction. The shared-store cases verify disclosure and unchanged authority on absence/cancellation, redisplay of changed terms, atomic invalidation, one deadline after competing confirmations and later publication, rollback and lost-acknowledgement retry. The 120-token quote exists only in disposable tests. HTTP refusal in both served modes remains a separate T059–T060 obligation.
+
+With the same offline environment, `cargo nextest run --locked -p identity --all-features --status-level fail` passed 11/11 and `cargo nextest run --locked -p testkit --features fakes --status-level fail` passed 256/256 (three fixture binaries excluded by profile; zero skipped cases). Clippy for those two crates (`--all-targets --all-features -- -D warnings`), workspace fmt, architecture and `git diff --check` returned 0.

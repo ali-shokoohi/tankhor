@@ -59,8 +59,9 @@ def run(project, work):
     # Do not pass operator credentials, proxy settings or developer HOME to Chromium.
     env = dict(PATH=os.environ['PATH'], HOME=str(work), TMPDIR=str(work),
                PLAYWRIGHT_BROWSERS_PATH='/tmp/opencode/tankhor-pw-browsers',
-               E2E_PROJECT=project, E2E_APP=str(work / 'app'))
-    if os.environ.get('E2E_JOURNEY') in ('J5_foundation_safe_change_and_recovery', 'browser_dialog_returns_focus_without_traps', 'publication_fallback','rendered_console_text_and_focus_meet_unrounded_contrast','console_reflows_without_clipping_at_supported_viewports','authenticated_editor_preference_handoff','console_locale_theme_keyboard_and_axe_matrix','swagger_initializes_under_strict_csp_without_external_requests','no_js_totp_and_no_htmx_management'):
+               E2E_PROJECT=project, E2E_APP=str(work / 'app'),
+               E2E_RESTORE_APP=str(work / ('app' if project == 'fake' else 'restore-app')))
+    if os.environ.get('E2E_JOURNEY') in ('J5_foundation_safe_change_and_recovery', 'browser_dialog_returns_focus_without_traps', 'publication_fallback','rendered_console_text_and_focus_meet_unrounded_contrast','console_reflows_without_clipping_at_supported_viewports','authenticated_editor_preference_handoff','console_locale_theme_keyboard_and_axe_matrix','swagger_initializes_under_strict_csp_without_external_requests','no_js_totp_and_no_htmx_management','identity_fixture_isolated_receivers_and_teardown','identity_signin','identity_sessions','identity_settings','identity_accessibility','restore_fixture_establishes_two_valid_browsers_then_freezes_deadline','identity_lifecycle'):
         env['E2E_JOURNEY'] = os.environ['E2E_JOURNEY']
     with contextlib.ExitStack() as resources:
         host = 'localhost' if project == 'real' else 'console.example.test'
@@ -135,6 +136,20 @@ def inner(project):
             args += ['browser_contrast.spec.ts']
         elif os.environ.get('E2E_JOURNEY') == 'console_reflows_without_clipping_at_supported_viewports':
             args += ['browser_reflow.spec.ts']
+        elif os.environ.get('E2E_JOURNEY') == 'identity_fixture_isolated_receivers_and_teardown':
+            args += ['setup/identity-fixture.spec.ts']
+        elif os.environ.get('E2E_JOURNEY') == 'identity_signin':
+            args += ['identity_signin.spec.ts']
+        elif os.environ.get('E2E_JOURNEY') == 'identity_sessions':
+            args += ['identity_sessions.spec.ts']
+        elif os.environ.get('E2E_JOURNEY') == 'identity_settings':
+            args += ['identity_settings.spec.ts']
+        elif os.environ.get('E2E_JOURNEY') == 'identity_accessibility':
+            args += ['identity_accessibility.spec.ts']
+        elif os.environ.get('E2E_JOURNEY') == 'restore_fixture_establishes_two_valid_browsers_then_freezes_deadline':
+            args += ['identity_restore_setup.spec.ts']
+        elif os.environ.get('E2E_JOURNEY') == 'identity_lifecycle':
+            args += ['identity_lifecycle.spec.ts']
         elif os.environ.get('E2E_JOURNEY') in ('authenticated_editor_preference_handoff','console_locale_theme_keyboard_and_axe_matrix','swagger_initializes_under_strict_csp_without_external_requests','no_js_totp_and_no_htmx_management'):
             args += ['accessibility.spec.ts', '--grep', os.environ['E2E_JOURNEY']+'$']
         return sp.run(args,check=False).returncode
@@ -152,6 +167,8 @@ if __name__ == '__main__':
         sp.run(cargo + (['--features','dev-fakes'] if project=='fake' else []),cwd=ROOT,check=True)
         shutil.copy2(BIN/'app',work/'app')
         if project=='real':
+            sp.run(cargo + ['--features','dev-fakes'],cwd=ROOT,check=True)
+            shutil.copy2(BIN/'app',work/'restore-app')
             sp.run(['cargo','build','--locked','-p','testkit','--bin','fixture-runner'],cwd=ROOT,check=True)
             sys.exit(sp.run([BIN/'fixture-runner','run-child',sys.executable,__file__,'owned',work],cwd=ROOT).returncode)
         sys.exit(run(project,work))

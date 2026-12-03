@@ -6,7 +6,7 @@ test-down: test-tools
     bash scripts/test-down.sh
 
 test:
-    cargo nextest run --features app/dev-fakes,testkit/fakes,admin/mocks,kernel/mocks
+    cargo nextest run --features app/dev-fakes,testkit/fakes,admin/mocks,kernel/mocks,identity/mocks
 
 # Scope the online URL and protected pgpass to a fixture-owned child process.
 sqlx-prepare: test-tools

@@ -2,8 +2,9 @@
 
 use kernel::error::{DomainError, ErrorCode};
 use kernel::ids::{
-    AdminId, ApprovalId, AuditId, ChallengeId, ChangeId, CredentialId, PreviewId, PublicationId,
-    RevisionId, SessionId, VersionId,
+    AccountId, AdminId, ApprovalId, AuditId, ChallengeId, ChangeId, CredentialId,
+    DeletionRequestId, PreviewId, PublicationId, RevisionId, SessionId, UserChallengeId,
+    UserSessionId, VersionId,
 };
 use kernel::ports::id_generator::IdGenerator;
 use uuid::Uuid;
@@ -70,5 +71,21 @@ impl IdGenerator for SystemIdGenerator {
 
     async fn next_audit_id(&self) -> Result<AuditId, DomainError> {
         Self::generate(AuditId::try_new)
+    }
+
+    async fn next_account_id(&self) -> Result<AccountId, DomainError> {
+        Self::generate(AccountId::try_new)
+    }
+
+    async fn next_user_session_id(&self) -> Result<UserSessionId, DomainError> {
+        Self::generate(UserSessionId::try_new)
+    }
+
+    async fn next_user_challenge_id(&self) -> Result<UserChallengeId, DomainError> {
+        Self::generate(UserChallengeId::try_new)
+    }
+
+    async fn next_deletion_request_id(&self) -> Result<DeletionRequestId, DomainError> {
+        Self::generate(DeletionRequestId::try_new)
     }
 }

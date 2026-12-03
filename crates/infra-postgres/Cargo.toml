@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 admin = { path = "../admin" }
 async-trait.workspace = true
+identity = { path = "../identity" }
 kernel = { path = "../kernel" }
 sqlx.workspace = true
 time.workspace = true

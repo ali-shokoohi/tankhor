@@ -4,6 +4,8 @@ Each case builds a disposable Cargo workspace that uses only path dependencies (
 stub package is named `sqlx`), then runs `scripts/check-architecture.py` against it.
 """
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -215,6 +217,44 @@ class ArchitecturePolicyTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, f"{case} must be rejected:\n{output}")
                 for fragment in expected:
                     self.assertIn(fragment, output)
+
+
+class IdentityArchitectureTest(unittest.TestCase):
+    def test_identity_is_registered_with_a_nondefault_mock_feature(self):
+        metadata = subprocess.run(
+            ["cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        )
+        workspace = json.loads(metadata.stdout)
+        identity = next((package for package in workspace["packages"]
+                         if package["name"] == "identity" and package["id"] in workspace["workspace_members"]), None)
+        self.assertIsNotNone(identity, "Feature 002 requires an identity workspace member")
+        self.assertIn("dep:mockall", identity["features"].get("mocks", []))
+        self.assertEqual(identity["features"].get("default", []), [])
+        self.assertTrue(all(dep["optional"] for dep in identity["dependencies"]
+                            if dep["name"] == "mockall" and dep["kind"] is None))
+
+    def test_identity_can_use_kernel_and_public_admin_types_but_not_io(self):
+        for dependency in (None, 'db = { package = "sqlx", path = "../../vendor/sqlx" }\n',
+                           'infra-sms = { path = "../infra-sms" }\n'):
+            with self.subTest(dependency=dependency), tempfile.TemporaryDirectory() as tmp:
+                workspace = FixtureWorkspace(Path(tmp))
+                workspace.crates["crates/identity"] = {"Cargo.toml": manifest(
+                    "identity", 'kernel = { path = "../kernel" }\nadmin = { path = "../admin" }\n'
+                    + (dependency or ""))}
+                path = workspace.write()
+                assert_valid_fixture(self, path)
+                result = run_checker(path)
+                self.assertEqual(result.returncode, int(dependency is not None), result.stdout + result.stderr)
+                if dependency is not None:
+                    self.assertIn("identity:", result.stdout)
+
+    def test_identity_mock_feature_is_checked_in_separate_release_closures(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/check-release-features.py"), "--require-identity"],
+            cwd=ROOT, env={**os.environ, "SQLX_OFFLINE": "true"}, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

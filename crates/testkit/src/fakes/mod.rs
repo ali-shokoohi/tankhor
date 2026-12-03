@@ -9,6 +9,7 @@ pub mod clock;
 pub mod flag_repository;
 pub mod health_probe;
 pub mod id_generator;
+pub mod identity;
 pub mod otp_challenge_repository;
 pub mod publication_repository;
 pub mod rate_limit_repository;

@@ -9,12 +9,14 @@ use admin::{
         sms_sender::{OtpSms, SmsSender},
     },
 };
+use identity::ports::{SmsSender as UserSmsSender, SubmissionOutcome, UserOtpSms};
 use kernel::error::{DomainError, ErrorCode};
 use serde::Serialize;
 
-use crate::{http_category, response_body, transport_category};
+use crate::{Audience, response_body, user_outcome};
 
 pub struct KavenegarSender {
+    audience: Audience,
     client: reqwest::Client,
     base_url: String,
     api_key: SecretBytes,
@@ -48,7 +50,30 @@ impl KavenegarSender {
             .build()
             .map_err(|_| DomainError::validation(ErrorCode::InvalidValue))?;
         Ok(Self {
+            audience: Audience::Console,
             client,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            api_key: SecretBytes::new(api_key.as_bytes().to_vec()),
+            template: template.to_owned(),
+        })
+    }
+
+    /// Configure this instance with the separately provisioned end-user template.
+    ///
+    /// # Errors
+    /// Rejects missing template, invalid credentials/endpoint or HTTP client setup.
+    pub fn new_user(
+        base_url: &str,
+        api_key: &str,
+        template: &str,
+        timeout: Duration,
+    ) -> Result<Self, DomainError> {
+        if api_key.is_empty() || template.trim().is_empty() || matches!(api_key, "." | "..") {
+            return Err(DomainError::validation(ErrorCode::InvalidValue));
+        }
+        Ok(Self {
+            audience: Audience::User,
+            client: Audience::user_client(base_url, timeout)?,
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key: SecretBytes::new(api_key.as_bytes().to_vec()),
             template: template.to_owned(),
@@ -60,22 +85,26 @@ impl KavenegarSender {
     pub fn server_url(&self) -> &str {
         &self.base_url
     }
-}
-
-#[async_trait::async_trait]
-impl SmsSender for KavenegarSender {
-    async fn send_otp(&self, request: OtpSms) -> SubmissionCategory {
-        let (Ok(recipient), Ok(code), Ok(api_key)) = (
-            std::str::from_utf8(request.recipient.expose()),
-            std::str::from_utf8(request.code.expose()),
-            std::str::from_utf8(self.api_key.expose()),
-        ) else {
+    async fn submit(&self, recipient: &str, code: &str) -> SubmissionCategory {
+        let Ok(api_key) = std::str::from_utf8(self.api_key.expose()) else {
             return SubmissionCategory::Rejected;
         };
-        let url = format!("{}/v1/{api_key}/verify/lookup.json", self.base_url);
-        let response = self
-            .client
-            .post(url)
+        let request = if self.audience == Audience::Console {
+            self.client
+                .post(format!("{}/v1/{api_key}/verify/lookup.json", self.base_url))
+        } else {
+            let Ok(mut url) = reqwest::Url::parse(&self.base_url) else {
+                return SubmissionCategory::Rejected;
+            };
+            let Ok(mut path) = url.path_segments_mut() else {
+                return SubmissionCategory::Rejected;
+            };
+            path.pop_if_empty()
+                .extend(["v1", api_key, "verify", "lookup.json"]);
+            drop(path);
+            self.client.post(url)
+        };
+        let response = request
             .form(&Form {
                 receptor: recipient,
                 token: code,
@@ -86,9 +115,9 @@ impl SmsSender for KavenegarSender {
             .await;
         let response = match response {
             Ok(response) => response,
-            Err(error) => return transport_category(&error),
+            Err(error) => return self.audience.transport_category(&error),
         };
-        if let Some(category) = http_category(response.status()) {
+        if let Some(category) = self.audience.http_category(response.status()) {
             return category;
         }
         let Some(body) = response_body(response).await else {
@@ -105,6 +134,35 @@ impl SmsSender for KavenegarSender {
             Some(_) => SubmissionCategory::Rejected,
             None => SubmissionCategory::Unknown,
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl SmsSender for KavenegarSender {
+    async fn send_otp(&self, request: OtpSms) -> SubmissionCategory {
+        if self.audience != Audience::Console {
+            return SubmissionCategory::Rejected;
+        }
+        let (Ok(recipient), Ok(code)) = (
+            std::str::from_utf8(request.recipient.expose()),
+            std::str::from_utf8(request.code.expose()),
+        ) else {
+            return SubmissionCategory::Rejected;
+        };
+        self.submit(recipient, code).await
+    }
+}
+
+#[async_trait::async_trait]
+impl UserSmsSender for KavenegarSender {
+    async fn send_otp(&self, request: UserOtpSms) -> SubmissionOutcome {
+        if self.audience != Audience::User {
+            return SubmissionOutcome::Rejected;
+        }
+        let Ok(code) = std::str::from_utf8(request.code.expose()) else {
+            return SubmissionOutcome::Rejected;
+        };
+        user_outcome(self.submit(request.recipient.expose(), code).await)
     }
 }
 

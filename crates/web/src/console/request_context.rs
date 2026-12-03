@@ -19,7 +19,7 @@ use crate::security::{CookieKind, CookieSecurityPolicy, CsrfContext};
 pub struct TrustedProxyPeers(BTreeSet<IpAddr>);
 
 #[derive(Clone, Copy)]
-struct VerifiedClientIp(IpAddr);
+pub(crate) struct VerifiedClientIp(pub(crate) IpAddr);
 
 impl TrustedProxyPeers {
     #[must_use]

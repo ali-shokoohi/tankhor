@@ -1,0 +1,83 @@
+[package]
+name = "identity"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+mocks = ["dep:mockall"]
+
+[dependencies]
+admin = { path = "../admin" }
+async-trait.workspace = true
+kernel = { path = "../kernel" }
+mockall = { workspace = true, optional = true }
+time.workspace = true
+
+[dev-dependencies]
+admin = { path = "../admin", features = ["mocks"] }
+kernel = { path = "../kernel", features = ["mocks"] }
+mockall.workspace = true
+proptest.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "application_request_user_otp"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_verify_user_otp"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_restore"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_identity_origins"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_request_deletion"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_finalise_deletion"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_change_phone"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_verify_change_otp"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_approve_lost_number"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_identity_access"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_identity_settings"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_assisted_change"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_services"
+required-features = ["mocks"]
+
+[[test]]
+name = "application_send_observations"
+required-features = ["mocks"]

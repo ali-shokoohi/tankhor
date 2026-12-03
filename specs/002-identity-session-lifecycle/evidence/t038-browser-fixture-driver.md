@@ -1,0 +1,5 @@
+# T038 — isolated identity browser fixture driver
+
+Revision `059f977421dfe4f858b07c23c675ade2958625be` plus worktree. With pinned Node 26.11.1 on PATH, `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true E2E_JOURNEY=identity_fixture_isolated_receivers_and_teardown` and both database URL variables unset, `node e2e/node_modules/playwright/cli.js test -c e2e/playwright.config.ts --list --project=fake --project=real identity-fixture` selected one case per project. An initial discovery attempt failed parsing an ESM-only path expression under the existing CommonJS configuration; the harness path was corrected without changing selection or assertions.
+
+`python3 e2e/run-backend.py fake` and `python3 e2e/run-backend.py real` each returned 1. The launcher built both binaries and admitted both projects through its network namespace checks. Each selected case entered its test function and failed at `withIdentity is not a function`: identity receiver fixture unavailable, zero SMS or browser behavioral assertions reached. The real launcher stopped its database relays on failure. T039 owns fixture implementation and its rerun; T040 separately owns the actual code-to-session journey.

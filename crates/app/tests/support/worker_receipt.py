@@ -2,7 +2,9 @@
 import http.client
 import contextlib
 import http.server
+import json
 import os
+from pathlib import Path
 import re
 import selectors
 import subprocess
@@ -66,6 +68,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider) as vendor:
                TANKHOR_SMS_IR_URL=url, TANKHOR_SMS_IR_KEY='fixture', TANKHOR_SMS_IR_TEMPLATE='1',
                TANKHOR_SMS_IR_PARAMETER='code', TANKHOR_SMS_TIMEOUT_SECONDS='3',
                TANKHOR_OTP_MAX_ATTEMPTS='3', TANKHOR_OTP_INTAKE_CAPACITY='16')
+    env.update(json.loads(Path(__file__).with_name('identity-env.json').read_text()))
     for name in ('OTP', 'PRIMARY_PROOF', 'CEREMONY', 'ENROLLMENT', 'SESSION_IDLE', 'SESSION_ABSOLUTE'):
         env['TANKHOR_' + name + '_TTL_SECONDS'] = '300'
     for name in ('SUBJECT_RATE', 'ORIGIN_RATE'):

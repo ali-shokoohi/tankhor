@@ -1,0 +1,7 @@
+# T043 — live end-user authority and targeted sign-out
+
+Revision `059f977421dfe4f858b07c23c675ade2958625be` plus worktree. FR-IDN-07/08, AC-IDN-3. `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo nextest run --locked -p testkit --features fakes --test mock_identity_access --test fake_identity_access --status-level fail`: before implementation, exit 101, missing `signout` and `authorize_mutation`, six registered and zero executed; after implementation, exit 0, six executed and passed, zero skipped (`f91ebda5-1331-4f2a-b456-a4adbd7a7a37`).
+
+The direct driver verifies the account/session reads, after-lock time, one targeted revocation and required commit acknowledgement. The shared store retained the first valid bearer on second-device sign-in, then rejected only the targeted bearer after sign-out without changing the account generation. Repeat sign-out was harmless. Injected revocation failure preserved the session; exact expiry denied access. A protected write queued behind an account state change rechecked its authority and left preferences unchanged.
+
+With the same offline environment, full identity (`-p identity --all-features --status-level fail`) executed and passed 7/7; full testkit (`-p testkit --features fakes --status-level fail`) executed and passed 249/249 with three profile-excluded binaries and zero skipped bodies. `cargo clippy --locked -p identity -p testkit --all-targets --all-features -- -D warnings`, `cargo fmt --all --check`, and `git diff --check` returned 0.

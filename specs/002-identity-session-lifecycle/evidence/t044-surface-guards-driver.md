@@ -1,0 +1,5 @@
+# T044 — shared HTTP user guards and separate Console authority
+
+Revision `059f977421dfe4f858b07c23c675ade2958625be` plus working tree. FR-IDN-07/08, AC-IDN-3, SC-04. `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo nextest run --locked -p web --features admin/mocks --test identity_surface_guards --status-level fail` exited 101 with intended E0432 (`web::identity::account` absent), two registered, zero executed. An earlier run also reported a test fixture calling `unwrap()` on `FixedClock::advance`'s unit return; the repeated run above removed that setup error without changing assertions.
+
+The driver mounts four fixture-only personal consumers and a Console consumer on one router. It signs A and B in with separate captured code submissions, uses the rendered account sign-out form from the Studio-side journey, drives same-origin and CSRF rejection in both HTML modes, and compares guard outcomes before and after sign-out and reauthentication. It independently proves a valid Console cookie is denied by all user guards and a valid user cookie is rejected by the Console guard. T045 owns production behavior and the rerun.

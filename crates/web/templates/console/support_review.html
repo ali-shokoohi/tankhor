@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  {% include "../partials/foundation_head.html" %}
+</head>
+<body class="tk-console">
+{% include "../partials/foundation_chrome.html" %}
+<main class="tk-shell-main" id="main-content" data-viewport tabindex="-1">
+  <section class="tk-panel">
+    <h1>{{ heading }}</h1>
+    {% if let Some(id) = error_id %}
+    <p id="support-review-error" role="alert" tabindex="-1" data-error="{{ id }}">{{ error_message.as_deref().unwrap_or_default() }}</p>
+    {% endif %}
+    {% if !approval.is_empty() %}
+    <p role="status"><span>{{ approved_label }}</span> <code id="support-approval" dir="ltr">{{ approval }}</code></p>
+    {% endif %}
+    <form method="post" action="/console/support/phone-change/review">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="review-case">{{ case_label }}</label>
+      <input id="review-case" name="case" dir="ltr" type="text" autocomplete="off" maxlength="64" required>
+      <label for="review-account">{{ account_label }}</label>
+      <input id="review-account" name="account" dir="ltr" type="text" autocomplete="off" maxlength="36" required>
+      <label for="review-version">{{ version_label }}</label>
+      <input id="review-version" name="version" dir="ltr" type="text" inputmode="numeric" autocomplete="off" maxlength="20" required>
+      <label for="review-reason">{{ reason_label }}</label>
+      <select id="review-reason" name="reason">
+        <option value="lost_number">{{ lost }}</option>
+        <option value="recycled_number">{{ recycled }}</option>
+      </select>
+      <label for="review-replacement">{{ replacement_label }}</label>
+      <input id="review-replacement" name="replacement" dir="ltr" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required>
+      <label for="review-proof">{{ proof_label }}</label>
+      <input id="review-proof" name="proof" dir="ltr" type="text" autocomplete="off" maxlength="64" required>
+      <label for="review-challenge">{{ challenge_label }}</label>
+      <input id="review-challenge" name="challenge" dir="ltr" type="text" autocomplete="off" maxlength="36" required>
+      <button type="submit">{{ submit }}</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

@@ -37,4 +37,13 @@ async fn id_generator_fake_passes_contract_and_is_deterministic() {
         .expect_err("exhausted deterministic sequence must return sanitized error");
     assert_eq!(err.category(), ErrorCategory::Unavailable);
     assert_eq!(err.code(), ErrorCode::SourceExhausted);
+    for err in [
+        bounded.next_account_id().await.unwrap_err(),
+        bounded.next_user_session_id().await.unwrap_err(),
+        bounded.next_user_challenge_id().await.unwrap_err(),
+        bounded.next_deletion_request_id().await.unwrap_err(),
+    ] {
+        assert_eq!(err.category(), ErrorCategory::Unavailable);
+        assert_eq!(err.code(), ErrorCode::SourceExhausted);
+    }
 }

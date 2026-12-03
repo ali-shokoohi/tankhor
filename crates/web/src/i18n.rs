@@ -13,7 +13,7 @@ use unic_langid::LanguageIdentifier;
 const AUTHORITATIVE_FA_FTL: &str = include_str!("../locales/fa/console.ftl");
 const AUTHORITATIVE_EN_FTL: &str = include_str!("../locales/en/console.ftl");
 
-const ALLOWED_SURFACES: &[&str] = &["console"];
+const ALLOWED_SURFACES: &[&str] = &["console", "identity"];
 const ALLOWED_SITUATIONS: &[&str] = &[
     "shell",
     "accessibility",

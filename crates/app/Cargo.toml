@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 default = []
-dev-fakes = ["dep:testkit", "testkit/fakes", "admin/mocks", "kernel/mocks"]
+dev-fakes = ["dep:testkit", "testkit/fakes", "admin/mocks", "kernel/mocks", "identity/mocks"]
 
 [dependencies]
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
@@ -16,6 +16,7 @@ serde_json_canonicalizer = "=0.4.1"
 admin = { path = "../admin" }
 axum.workspace = true
 kernel = { path = "../kernel" }
+identity = { path = "../identity" }
 infra-auth = { path = "../infra-auth" }
 infra-postgres = { path = "../infra-postgres" }
 infra-sms = { path = "../infra-sms" }
@@ -64,6 +65,20 @@ required-features = ["dev-fakes"]
 
 [[test]]
 name = "integration_maintenance_enrollment"
+required-features = ["dev-fakes"]
+
+[[test]]
+name = "integration_identity_composition"
+path = "tests/identity_composition.rs"
+required-features = ["dev-fakes"]
+
+[[test]]
+name = "integration_identity_phone_http"
+path = "tests/integration_identity_phone_http.rs"
+required-features = ["dev-fakes"]
+
+[[test]]
+name = "identity_worker"
 required-features = ["dev-fakes"]
 
 [lints]

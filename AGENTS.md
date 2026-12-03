@@ -59,6 +59,7 @@ This file overrides `~/.config/opencode/AGENTS.md` for this repository wherever 
 ## 5. Data, secrets and tests
 
 - Never log or store in plain text: phone numbers, OTP codes, keys, tokens, photos, payment data. The only secret ever shown in UI is the one-time TOTP enrollment secret/QR (authenticated ceremony, `no-store`, never logged, never re-displayable).
+- This applies to disposable test diagnostics too. Report the journey step, HTTP status, provider slot and request count; never dump a receiver body, code queue, cookie header, provisioning URI or credential-bearing command line, even temporarily. For user versus Console OTP delivery, see the [identity lifecycle skill](.opencode/skills/tankhor-identity-lifecycle/SKILL.md).
 - Tests never call real external services: use fakes or `wiremock`.
 - Integration fixtures: one shared Postgres per nextest run via setup script; `#[sqlx::test]` gives each test its own database; process-scoped testcontainers fallback when `DATABASE_URL` is unset. Follow `contracts/integration-fixtures.md`.
 - After any change to checked SQL: `cargo sqlx prepare --workspace` before green.

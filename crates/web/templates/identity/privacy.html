@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  {% include "../partials/foundation_head.html" %}
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/identity.js" defer></script>
+</head>
+<body class="tk-console">
+{% let page = self %}
+{% include "privacy_fragment.html" %}
+</body>
+</html>

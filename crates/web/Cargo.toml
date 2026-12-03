@@ -9,10 +9,12 @@ publish.workspace = true
 admin = { path = "../admin" }
 askama.workspace = true
 askama_web.workspace = true
+async-trait.workspace = true
 axum.workspace = true
 fluent-bundle.workspace = true
 fluent-syntax.workspace = true
 kernel = { path = "../kernel" }
+identity = { path = "../identity" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -24,6 +26,7 @@ utoipa-axum.workspace = true
 utoipa-swagger-ui.workspace = true
 
 [dev-dependencies]
+insta = { version = "=1.48.0", default-features = false }
 scraper.workspace = true
 testkit = { path = "../testkit", features = ["fakes"] }
 tokio.workspace = true

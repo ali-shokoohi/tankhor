@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 
 use tokio::net::TcpListener;
 
-use crate::composition::{CompositionError, compose_console};
+use crate::composition::{CompositionError, compose_real_http};
 use crate::config::{AppConfig, ConfigError};
 use crate::foundation::{FoundationError, build_foundation_router};
 use crate::transport_policy::{TransportPolicy, TransportPolicyError};
@@ -65,6 +65,10 @@ fn bind_address() -> Result<SocketAddr, ServeError> {
 ///
 /// Returns [`ServeError`] if configuration, transport policy, adapter composition, or socket
 /// binding fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "ordered startup and fixture supervision"
+)]
 pub async fn run_from_env() -> Result<(), ServeError> {
     // 1. Validate environment & adapter mode FIRST (rejects production + fake before any socket/DB).
     let config = AppConfig::from_env()?;
@@ -73,6 +77,11 @@ pub async fn run_from_env() -> Result<(), ServeError> {
     let bind_addr = bind_address()?;
     let configured_origin = std::env::var(ENV_HTTP_ORIGIN).ok();
     let fixture = std::env::var_os("TANKHOR_LOCAL_FIXTURE");
+    if std::env::var_os("TANKHOR_FIXTURE_IDENTITY_SOCKET").is_some()
+        && (!cfg!(feature = "dev-fakes") || fixture.is_none())
+    {
+        return Err(CompositionError::InvalidAccessConfiguration.into());
+    }
     let trusted_peers = std::env::var_os("TANKHOR_TRUSTED_PROXY_IPS");
     let ingress = if config.environment() == crate::config::RuntimeEnvironment::Production {
         Some(
@@ -89,31 +98,31 @@ pub async fn run_from_env() -> Result<(), ServeError> {
     };
 
     // 2. Compose application-wide adapters (no external connections in fake mode).
-    let (composition, access) = if let Some(fixture) = &fixture {
-        if (fixture != "enrolled-totp" && fixture != "pending-passkey")
-            || config.environment() != crate::config::RuntimeEnvironment::Development
-            || config.adapter_mode() != crate::config::AdapterMode::Fake
-            || !bind_addr.ip().is_loopback()
-            || configured_origin.is_some()
-        {
-            return Err(CompositionError::InvalidAccessConfiguration.into());
-        }
-        #[cfg(feature = "dev-fakes")]
-        {
-            let operator = std::env::var("TANKHOR_FIXTURE_OPERATOR_ID")
-                .ok()
-                .and_then(|id| id.parse().ok())
-                .ok_or(CompositionError::InvalidAccessConfiguration)?;
-            crate::composition::compose_enrolled_fixture(operator, fixture == "enrolled-totp")
-                .await?
-        }
-        #[cfg(not(feature = "dev-fakes"))]
-        return Err(CompositionError::FakeAdaptersNotCompiled.into());
-    } else {
-        compose_console(&config)?
-    };
+    #[cfg(not(feature = "dev-fakes"))]
+    if std::env::var_os("TANKHOR_FIXTURE_RESTORE_PIPE").is_some() {
+        return Err(CompositionError::InvalidAccessConfiguration.into());
+    }
+    #[cfg(feature = "dev-fakes")]
+    let restore_clock = restore_fixture::prepare(config, bind_addr.ip().is_loopback())?;
+    let (composition, access, identity) = compose_http(
+        config,
+        fixture.as_deref(),
+        bind_addr.ip().is_loopback(),
+        configured_origin.is_some(),
+    )
+    .await?;
 
     let services = access.services();
+    #[cfg(feature = "dev-fakes")]
+    let (identity, restore_control) = if let Some(clock) = restore_clock {
+        let mut identity = identity;
+        identity.clock = clock.clone();
+        identity.session_lifetime = time::Duration::days(40);
+        let control = restore_fixture::run(identity.clone(), services.settings.clone(), clock);
+        (identity, Some(control))
+    } else {
+        (identity, None)
+    };
     let configured_origin = if config.adapter_mode() == crate::config::AdapterMode::Real {
         let canonical = services.policy.origin();
         if configured_origin
@@ -142,6 +151,7 @@ pub async fn run_from_env() -> Result<(), ServeError> {
         &expected_origin,
         composition.health_probe(),
         services.clone(),
+        identity,
     )?;
 
     // Announce bound address and flush stdout immediately so process supervisors/tests observe readiness.
@@ -164,6 +174,14 @@ pub async fn run_from_env() -> Result<(), ServeError> {
     )
     .with_graceful_shutdown(shutdown_signal());
     #[cfg(feature = "dev-fakes")]
+    if let Some(control) = restore_control {
+        tokio::select! {
+            result = server => result?,
+            result = async { control.await?; std::future::pending::<io::Result<()>>().await } => result?,
+        }
+        return Ok(());
+    }
+    #[cfg(feature = "dev-fakes")]
     if config.adapter_mode() == crate::config::AdapterMode::Fake {
         tokio::select! {
             result = server => result?,
@@ -174,6 +192,62 @@ pub async fn run_from_env() -> Result<(), ServeError> {
     server.await?;
 
     Ok(())
+}
+
+#[cfg(feature = "dev-fakes")]
+mod restore_fixture;
+
+#[cfg_attr(
+    not(feature = "dev-fakes"),
+    expect(clippy::unused_async, reason = "fake fixture composition is async")
+)]
+async fn compose_http(
+    config: AppConfig,
+    fixture: Option<&std::ffi::OsStr>,
+    loopback: bool,
+    explicit_origin: bool,
+) -> Result<
+    (
+        crate::composition::FoundationComposition,
+        crate::composition::AccessComposition,
+        identity::application::services::IdentityServices,
+    ),
+    CompositionError,
+> {
+    use crate::config::{AdapterMode, RuntimeEnvironment};
+
+    if let Some(fixture) = fixture
+        && ((fixture != "enrolled-totp" && fixture != "pending-passkey")
+            || config.environment() != RuntimeEnvironment::Development
+            || config.adapter_mode() != AdapterMode::Fake
+            || !loopback
+            || explicit_origin)
+    {
+        return Err(CompositionError::InvalidAccessConfiguration);
+    }
+    if config.adapter_mode() == AdapterMode::Real {
+        return compose_real_http(config);
+    }
+    #[cfg(feature = "dev-fakes")]
+    {
+        let (foundation, access) = if let Some(fixture) = fixture {
+            let operator = std::env::var("TANKHOR_FIXTURE_OPERATOR_ID")
+                .ok()
+                .and_then(|id| id.parse().ok())
+                .ok_or(CompositionError::InvalidAccessConfiguration)?;
+            crate::composition::compose_enrolled_fixture(operator, fixture == "enrolled-totp")
+                .await?
+        } else {
+            crate::composition::compose_console(&config)?
+        };
+        let sms_fixture = std::env::var_os("TANKHOR_FIXTURE_IDENTITY_SOCKET")
+            .map(crate::composition::IdentitySmsFixture::from_env)
+            .transpose()?;
+        let identity = crate::composition::compose_fake_identity(&access, sms_fixture);
+        Ok((foundation, access, identity))
+    }
+    #[cfg(not(feature = "dev-fakes"))]
+    Err(CompositionError::FakeAdaptersNotCompiled)
 }
 
 /// In-memory stores cannot be shared with a separate worker process. Supervise

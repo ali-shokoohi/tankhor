@@ -1,0 +1,5 @@
+# T061 — two-browser restore fixture driver
+
+Revision `059f977421dfe4f858b07c23c675ade2958625be` plus working tree; FR-IDN-12/14, AC-IDN-5, SC-07. Using pinned Node 26.11.1, with `DATABASE_URL` and `TANKHOR_MIGRATION_DATABASE_URL` unset and `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true E2E_JOURNEY=restore_fixture_establishes_two_valid_browsers_then_freezes_deadline`, ran `python3 e2e/run-backend.py fake` and `python3 e2e/run-backend.py real`.
+
+The first runs exposed unforwarded selection (fake 20 cases: 19 pass; real 14: 13 pass). After registering the selector at both launcher boundaries, both narrow invocations exited 1: one selected/body entered each, stopping at `guarded restore fixture control`, expected `function`, received `undefined`. Zero browser sign-in, deletion or restoration assertions executed in the selected case. This is a setup refusal. The driver checks server-side expiry against the simulated restore instant and accounts for the delivered cookie being a browser-session cookie (rather than requiring a browser persistent expiry).

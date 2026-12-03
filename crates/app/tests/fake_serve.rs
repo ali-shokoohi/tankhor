@@ -74,6 +74,10 @@ fn run_scenario(scenario: &str) {
         )
         .env_clear()
         .env("PATH", std::env::var_os("PATH").expect("tool PATH"))
+        .env(
+            "IDENTITY_FIXTURE_ENV",
+            include_str!("support/identity-env.json"),
+        )
         .stdin(Stdio::null())
         .output()
         .expect("launch verified sandbox");
@@ -90,6 +94,7 @@ import html.parser
 import copy
 import http.client
 import http.cookiejar
+import json
 import os
 import selectors
 import subprocess
@@ -139,6 +144,7 @@ if sys.argv[2] in ('origin-policy', 'ingress-policy', 'restore-policy'):
         TANKHOR_SMS_IR_KEY='fixture', TANKHOR_SMS_IR_TEMPLATE='1', TANKHOR_SMS_IR_PARAMETER='code',
         TANKHOR_SMS_TIMEOUT_SECONDS='2', TANKHOR_OTP_MAX_ATTEMPTS='3',
         TANKHOR_OTP_INTAKE_CAPACITY='16')
+    env.update(json.loads(os.environ['IDENTITY_FIXTURE_ENV']))
     for name in ('OTP', 'PRIMARY_PROOF', 'CEREMONY', 'ENROLLMENT', 'SESSION_IDLE', 'SESSION_ABSOLUTE'):
         env['TANKHOR_' + name + '_TTL_SECONDS'] = '300'
     for name in ('SUBJECT_RATE', 'ORIGIN_RATE'):

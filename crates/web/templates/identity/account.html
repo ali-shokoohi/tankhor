@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  {% include "../partials/foundation_head.html" %}
+  <script src="/static/vendor/htmx.min.js" defer></script>
+</head>
+<body class="tk-console">
+<main id="identity-account" class="tk-shell-main" hx-history="false">
+  <section class="tk-panel">
+    <h1>{{ title }}</h1>
+    <a href="/account/privacy">{{ privacy }}</a>
+    <form method="post" action="/account/sign-out" hx-post="/account/sign-out">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button type="submit">{{ sign_out }}</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

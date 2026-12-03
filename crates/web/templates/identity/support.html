@@ -1,0 +1,68 @@
+{% if !hx %}
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  {% include "../partials/foundation_head.html" %}
+  <script src="/static/vendor/htmx.min.js" defer></script>
+</head>
+<body class="tk-console">
+{% endif %}
+<main id="identity-support" class="tk-shell-main" hx-history="false" hx-target="this" hx-swap="outerHTML">
+  <section class="tk-panel">
+    <h1>{{ heading }}</h1>
+    <p id="identity-support-direction" data-support-direction>{{ direction }}</p>
+    {% if let Some(id) = error_id %}
+    <p id="identity-error" role="alert" tabindex="-1" data-error="{{ id }}">{{ error_message.as_deref().unwrap_or_default() }}</p>
+    {% endif %}
+    {% if stage == "direction" %}
+    <form method="post" action="/account/phone/support/request" hx-post="/account/phone/support/request">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <label for="identity-support-old">{{ old_label }}</label>
+      <input id="identity-support-old" name="phone" dir="ltr" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required{% if error_id == Some("invalid-number") %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <label for="identity-support-new">{{ new_label }}</label>
+      <input id="identity-support-new" name="new_phone" dir="ltr" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required{% if error_id == Some("invalid-number") %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <button type="submit">{{ request_label }}</button>
+    </form>
+    {% endif %}
+    {% if stage == "verify" %}
+    <p>{{ case_label }} <code id="support-case" dir="ltr">{{ case }}</code></p>
+    <form method="post" action="/account/phone/support/verify" hx-post="/account/phone/support/verify">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="hidden" name="case" value="{{ case }}">
+      <input type="hidden" name="account" value="{{ account }}">
+      <input type="hidden" name="version" value="{{ version }}">
+      <input type="hidden" name="challenge" value="{{ challenge }}">
+      <input type="hidden" name="sealed" value="{{ sealed }}">
+      <label for="identity-support-code">{{ code_label }}</label>
+      <input id="identity-support-code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required{% if error_id == Some("invalid-code") %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <button type="submit">{{ verify_label }}</button>
+    </form>
+    {% endif %}
+    {% if stage == "complete" %}
+    <p>{{ case_label }} <code id="support-case" dir="ltr">{{ case }}</code></p>
+    <form method="post" action="/account/phone/support/complete" hx-post="/account/phone/support/complete">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="hidden" name="case" value="{{ case }}">
+      <input type="hidden" name="account" value="{{ account }}">
+      <input type="hidden" name="version" value="{{ version }}">
+      <input type="hidden" name="challenge" value="{{ challenge }}">
+      <input type="hidden" name="sealed" value="{{ sealed }}">
+      <input type="hidden" name="proof" value="{{ proof }}">
+      <button type="submit">{{ complete_label }}</button>
+    </form>
+    {% endif %}
+    {% if stage == "done" %}
+    <p id="identity-support-done" role="status" data-change="completed">{{ done }}</p>
+    {% endif %}
+  </section>
+</main>
+{% if !hx %}
+</body>
+</html>
+{% endif %}

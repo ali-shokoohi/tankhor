@@ -1,0 +1,71 @@
+{% if !hx %}
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  {% include "../partials/foundation_head.html" %}
+  <script src="/static/vendor/htmx.min.js" defer></script>
+</head>
+<body class="tk-console">
+{% endif %}
+<main id="identity-phone" class="tk-shell-main" hx-history="false" hx-target="this" hx-swap="outerHTML">
+  <section class="tk-panel">
+    <h1>{{ title }}</h1>
+    {% if let Some(id) = error_id %}
+    <p id="identity-error" role="alert" tabindex="-1" data-error="{{ id }}">{{ error_message.as_deref().unwrap_or_default() }}</p>
+    {% endif %}
+    {% if retry_seconds > 0 %}
+    <p id="identity-phone-wait" role="status"><span>{{ wait_label }}</span> <span data-retry-seconds="{{ retry_seconds }}">{{ retry_seconds }}</span></p>
+    {% endif %}
+    {% if completed %}
+    <p id="identity-phone-done" role="status" data-change="completed">{{ done }}</p>
+    {% else %}
+    {% if !old_sent %}
+    <form method="post" action="/account/phone/send-old" hx-post="/account/phone/send-old">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="hidden" name="version" value="{{ version }}">
+      <input type="hidden" name="old_operation" value="{{ old_operation }}">
+      <label for="identity-phone-old">{{ old_label }}</label>
+      <input id="identity-phone-old" name="phone" dir="ltr" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required{% if error_id == Some("invalid-number") %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <button type="submit">{{ send_label }}</button>
+    </form>
+    {% endif %}
+    {% if !new_sent %}
+    <form method="post" action="/account/phone/send-new" hx-post="/account/phone/send-new">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="hidden" name="version" value="{{ version }}">
+      <input type="hidden" name="new_operation" value="{{ new_operation }}">
+      <input type="hidden" name="old_challenge" value="{{ old_challenge }}">
+      <input type="hidden" name="old_sealed" value="{{ old_sealed }}">
+      <label for="identity-phone-new">{{ new_label }}</label>
+      <input id="identity-phone-new" name="phone" dir="ltr" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required{% if error_id == Some("invalid-number") %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <button type="submit">{{ send_label }}</button>
+    </form>
+    {% endif %}
+    {% if new_sent %}
+    <form method="post" action="/account/phone/confirm" hx-post="/account/phone/confirm">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <input type="hidden" name="version" value="{{ version }}">
+      <input type="hidden" name="old_challenge" value="{{ old_challenge }}">
+      <input type="hidden" name="old_sealed" value="{{ old_sealed }}">
+      <input type="hidden" name="new_challenge" value="{{ new_challenge }}">
+      <input type="hidden" name="new_sealed" value="{{ new_sealed }}">
+      <label for="identity-phone-old-code">{{ code_label }}</label>
+      <input id="identity-phone-old-code" name="old_code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required{% if error_id == Some("invalid-code") %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <label for="identity-phone-new-code">{{ code_label }}</label>
+      <input id="identity-phone-new-code" name="new_code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required{% if error_id == Some("invalid-code") %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <button type="submit">{{ confirm_label }}</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </section>
+</main>
+{% if !hx %}
+</body>
+</html>
+{% endif %}

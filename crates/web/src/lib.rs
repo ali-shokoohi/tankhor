@@ -4,6 +4,7 @@ pub mod api;
 pub mod console;
 pub mod design;
 pub mod i18n;
+pub mod identity;
 pub mod middleware;
 pub mod preferences;
 pub mod presentation;

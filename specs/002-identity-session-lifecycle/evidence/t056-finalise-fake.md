@@ -1,0 +1,3 @@
+# T056 — shared-store finalisation driver
+
+Revision `059f977421dfe4f858b07c23c675ade2958625be` plus worktree; FR-IDN-15 and SC-07. `CARGO_NET_OFFLINE=true SQLX_OFFLINE=true cargo nextest run --locked -p testkit --features fakes --test fake_finalise_deletion --status-level fail` exited 101, E0432 missing `identity::application::finalise_deletion`, two registered, zero executed. The repeat followed a test fixture signature correction. The driver snapshots committed identifying records across injected audit failure and competing or restarted sweeps, checks the anonymous request and audit only, and denies a stale candidate after restoration and a different deletion request. It does not supply any downstream receipt.

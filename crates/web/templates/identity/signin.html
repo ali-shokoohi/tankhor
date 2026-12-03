@@ -1,0 +1,53 @@
+{% if !hx %}
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  {% include "../partials/foundation_head.html" %}
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/identity.js" defer></script>
+</head>
+<body class="tk-console">
+{% endif %}
+<main id="identity-signin" class="tk-shell-main" hx-history="false" hx-target="this" hx-swap="outerHTML">
+  <section class="tk-panel">
+    <h1>{{ title }}</h1>
+    {% if !error_id.is_empty() %}
+    <p id="identity-error" role="alert" tabindex="-1" data-error="{{ error_id }}">{{ error_message }}</p>
+    {% endif %}
+    {% if retry_seconds > 0 %}
+    <p id="identity-retry" role="status"><span>{{ retry_label }}</span> <span data-retry-seconds="{{ retry_seconds }}">{{ retry_seconds }}</span></p>
+    {% endif %}
+    {% if sealed_phone.is_empty() %}
+    <form method="post" action="/sign-in/send" hx-post="/sign-in/send">
+      {% include "fields.html" %}
+      <label for="identity-phone">{{ phone_label }}</label>
+      <input id="identity-phone" name="phone" dir="ltr" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required{% if error_id == "invalid-number" %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <button type="submit">{{ send_label }}</button>
+    </form>
+    {% else %}
+    {% if !challenge.is_empty() %}
+    <form method="post" action="/sign-in/verify" hx-post="/sign-in/verify">
+      {% include "fields.html" %}
+      <label for="identity-code">{{ code_label }}</label>
+      <input id="identity-code" name="code" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required{% if error_id == "wrong-code" || error_id == "expired-code" || error_id == "attempts-exhausted" %} aria-invalid="true" aria-describedby="identity-error"{% endif %}>
+      <button type="submit">{{ verify_label }}</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/sign-in/resend" hx-post="/sign-in/resend">
+      {% include "fields.html" %}
+      <button type="submit">{{ resend_label }}</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/sign-in/cancel" hx-post="/sign-in/cancel">
+      {% include "fields.html" %}
+      <button type="submit">{{ cancel_label }}</button>
+    </form>
+  </section>
+</main>
+{% if !hx %}
+</body>
+</html>
+{% endif %}

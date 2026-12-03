@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use admin::ports::health_probe::HealthProbe;
+use identity::application::services::IdentityServices;
 
 use crate::config::{AdapterMode, AppConfig};
 
@@ -25,6 +26,9 @@ pub enum CompositionError {
     /// Real access configuration was missing or invalid; sensitive values are never included.
     #[error("invalid real administrator access configuration")]
     InvalidAccessConfiguration,
+    /// Identity policies are validated before the listener is opened.
+    #[error(transparent)]
+    IdentityConfiguration(#[from] crate::config::ConfigError),
 }
 
 /// Assembled foundational runtime services ready for HTTP serving.
@@ -211,6 +215,127 @@ pub fn compose_console(
         return Ok((FoundationComposition { health_probe }, access));
     }
     Ok((compose_foundation(config)?, access))
+}
+
+pub(crate) fn compose_real_http(
+    config: AppConfig,
+) -> Result<(FoundationComposition, AccessComposition, IdentityServices), CompositionError> {
+    use infra_postgres::{
+        identity::{
+            PostgresAccountRepository, PostgresAnalyticsRepository,
+            PostgresIdentityAuditRepository, PostgresIdentityRateLimiter,
+            PostgresIdentitySessionRepository, PostgresOriginRepository, PostgresOtpRepository,
+        },
+        unit_of_work::PostgresUnitOfWork,
+    };
+
+    let console = RealAccessConfig::from_env()?;
+    let user = crate::config::RealIdentityConfig::from_env(&console)?;
+    let invalid = crate::config::ConfigError::InvalidIdentityConfiguration;
+    let crypto = infra_auth::identity_crypto::UserIdentityCrypto::new(user.key)
+        .map_err(|_| invalid.clone())?;
+    let primary = infra_sms::kavenegar::KavenegarSender::new_user(
+        &console.kavenegar_url,
+        &console.kavenegar_key,
+        &user.kavenegar_template,
+        console.sms_timeout,
+    )
+    .map_err(|_| invalid.clone())?;
+    let secondary = infra_sms::sms_ir::SmsIrSender::new_user(
+        &console.sms_ir_url,
+        &console.sms_ir_key,
+        user.sms_ir_template,
+        &user.sms_ir_parameter,
+        console.sms_timeout,
+    )
+    .map_err(|_| invalid)?;
+    let uow = PostgresUnitOfWork::connect_lazy(&console.database_url)
+        .map_err(|_| CompositionError::InvalidAccessConfiguration)?;
+    let access = compose_real_access_on(console, uow.clone())?;
+    let user = IdentityServices {
+        uow: Arc::new(uow.clone()),
+        accounts: Arc::new(PostgresAccountRepository::new(uow.clone())),
+        otps: Arc::new(PostgresOtpRepository::new(uow.clone())),
+        sessions: Arc::new(PostgresIdentitySessionRepository::new(uow.clone())),
+        origins: Arc::new(PostgresOriginRepository::new(uow.clone())),
+        audit: Arc::new(PostgresIdentityAuditRepository::new(uow.clone())),
+        analytics: Arc::new(PostgresAnalyticsRepository::new(uow.clone())),
+        rates: Arc::new(PostgresIdentityRateLimiter::new(uow)),
+        clock: access.services.clock.clone(),
+        ids: access.services.ids.clone(),
+        crypto: Arc::new(crypto),
+        primary: Arc::new(primary),
+        secondary: Arc::new(secondary),
+        otp_policy: user.policy.otp,
+        session_lifetime: user.policy.session,
+        origin_lifetime: user.policy.origin,
+        proof_lifetime: time::Duration::minutes(10),
+        approval_lifetime: time::Duration::hours(24),
+    };
+    Ok((compose_foundation(&config)?, access, user))
+}
+
+#[cfg(feature = "dev-fakes")]
+pub(crate) fn compose_fake_identity(
+    access: &AccessComposition,
+    fixture: Option<local_fixture::IdentitySmsFixture>,
+) -> IdentityServices {
+    use identity::{domain::otp::OtpPolicy, ports::RatePolicy};
+    use std::num::NonZeroU32;
+    use testkit::fakes::identity::{
+        FakeAccountRepository, FakeAnalyticsRepository, FakeIdentityAuditRepository,
+        FakeIdentityCrypto, FakeIdentitySmsSender, FakeOriginRepository, FakeOtpRepository,
+        FakeRateLimiter, FakeSessionRepository,
+    };
+    use time::Duration;
+
+    let store = access.store();
+    let limit = NonZeroU32::new(10).expect("positive debug limit");
+    let rate = RatePolicy {
+        phone_limit: limit,
+        network_limit: limit,
+        window: Duration::minutes(5),
+    };
+    let (primary, secondary) = if let Some(fixture) = fixture {
+        (
+            FakeIdentitySmsSender::scripted([fixture.primary; 32])
+                .with_capture_socket(fixture.socket.clone(), b'P'),
+            FakeIdentitySmsSender::scripted([fixture.secondary; 32])
+                .with_capture_socket(fixture.socket, b'S'),
+        )
+    } else {
+        (
+            FakeIdentitySmsSender::scripted([]),
+            FakeIdentitySmsSender::scripted([]),
+        )
+    };
+    IdentityServices {
+        uow: access.services.uow.clone(),
+        accounts: Arc::new(FakeAccountRepository::new(store.clone())),
+        otps: Arc::new(FakeOtpRepository::new(store.clone())),
+        sessions: Arc::new(FakeSessionRepository::new(store.clone())),
+        origins: Arc::new(FakeOriginRepository::new(store.clone())),
+        rates: Arc::new(FakeRateLimiter::new(store.clone())),
+        clock: access.services.clock.clone(),
+        ids: access.services.ids.clone(),
+        crypto: Arc::new(FakeIdentityCrypto::default()),
+        audit: Arc::new(FakeIdentityAuditRepository::new(store.clone())),
+        analytics: Arc::new(FakeAnalyticsRepository::new(store.clone())),
+        primary: Arc::new(primary),
+        secondary: Arc::new(secondary),
+        otp_policy: OtpPolicy::new(
+            Duration::minutes(2),
+            Duration::seconds(30),
+            limit,
+            rate,
+            rate,
+        )
+        .expect("finite debug OTP policy"),
+        session_lifetime: Duration::hours(1),
+        origin_lifetime: Duration::minutes(10),
+        proof_lifetime: Duration::minutes(10),
+        approval_lifetime: Duration::hours(24),
+    }
 }
 
 #[cfg(feature = "dev-fakes")]
@@ -462,7 +587,7 @@ fn fake_access_with_clock(
 #[cfg(feature = "dev-fakes")]
 mod local_fixture;
 #[cfg(feature = "dev-fakes")]
-pub(crate) use local_fixture::compose_enrolled_fixture;
+pub(crate) use local_fixture::{IdentitySmsFixture, compose_enrolled_fixture};
 
 /// Fake access composition is unavailable in normal production/release builds.
 ///
